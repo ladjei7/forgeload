@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { moveItem, slotForY } from '../lib/reorder';
 import { Icon } from './ui';
+import { scroller } from '../lib/scroller';
 
 export type ReorderItem = { id: string; title: string; sub: string };
 
@@ -55,13 +56,14 @@ export default function ReorderList({ items, onSave, onDone }: {
     if (e.button !== 0) return;
     e.preventDefault();
     // Positions are kept in page coordinates, so the drag stays right while the page scrolls.
-    const sy = window.scrollY;
+    const sc = scroller();
+    const sy = sc.scrollTop;
     const rects = order.map(i => { const r = rowRefs.current.get(i.id)?.getBoundingClientRect(); return { top: (r?.top ?? 0) + sy, bottom: (r?.bottom ?? 0) + sy }; });
     let d: Drag = { id, from: index, to: index, startY: e.clientY + sy, dy: 0, h: rects[index].bottom - rects[index].top, rects };
     let clientY = e.clientY; let live = true;
     setDrag(d);
     const update = () => {
-      const dy = clientY + window.scrollY - d.startY;
+      const dy = clientY + sc.scrollTop - d.startY;
       // where the middle of the dragged row now is, against the rows' original positions
       const mid = (d.rects[d.from].top + d.rects[d.from].bottom) / 2 + dy;
       d = { ...d, dy, to: slotForY(mid, d.rects) };
@@ -70,12 +72,12 @@ export default function ReorderList({ items, onSave, onDone }: {
     // Near the top of the screen, or just above the tab bar, the page scrolls so any slot can be reached.
     const edge = () => {
       if (!live) return;
-      const before = window.scrollY;
+      const before = sc.scrollTop;
       // slow at the start of the zone, faster closer to the edge
       const top = 90 - clientY, bottom = clientY - (window.innerHeight - 140);
-      if (top > 0) window.scrollBy(0, -Math.ceil(Math.min(1, top / 80) * 12));
-      else if (bottom > 0) window.scrollBy(0, Math.ceil(Math.min(1, bottom / 80) * 12));
-      if (window.scrollY !== before) update();
+      if (top > 0) sc.scrollBy(0, -Math.ceil(Math.min(1, top / 80) * 12));
+      else if (bottom > 0) sc.scrollBy(0, Math.ceil(Math.min(1, bottom / 80) * 12));
+      if (sc.scrollTop !== before) update();
       requestAnimationFrame(edge);
     };
     requestAnimationFrame(edge);

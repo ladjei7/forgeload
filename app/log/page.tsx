@@ -613,6 +613,8 @@ export default function LogPage() {
     addOp({ opId: newId(), kind: 'effort', sessionId: session.id, at: clockNow(), logId, effort: e });
     setEfforts(m => ({ ...m, [ex.exercise_name]: e }));
     setEffortOpen(m => ({ ...m, [ex.exercise_name]: false }));
+    // The finished card folds to one line, which moves the page up: bring the next exercise back on screen.
+    bringNextIntoView(ex, (rowsRef.current[ex.id] ?? []).length - 1);
     void syncNow();
   }
 

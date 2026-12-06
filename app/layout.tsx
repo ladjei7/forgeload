@@ -23,9 +23,13 @@ export default function RootLayout({
       <head>
         <script dangerouslySetInnerHTML={{ __html: "try{if(localStorage.getItem('fl-theme')==='light')document.documentElement.setAttribute('data-theme','light')}catch(e){}" }} />
       </head>
-      <body style={{ margin: 0, paddingTop: 'env(safe-area-inset-top)', paddingBottom: 'calc(92px + env(safe-area-inset-bottom))', paddingLeft: 'env(safe-area-inset-left)', paddingRight: 'env(safe-area-inset-right)' }}>
+      <body style={{ margin: 0 }}>
         <div aria-hidden="true" className="fixed inset-x-0 top-0 z-[120] bg-fl-bg" style={{ height: 'env(safe-area-inset-top)' }} />
-        <AuthGate>{children}</AuthGate>
+        {/* The page scrolls in this box, not the document: on iOS 26, when the document scrolls, the keyboard
+            leaves the tab bar and rest timer stuck mid-screen after it closes. */}
+        <div id="app-scroll" className="relative h-dvh overflow-y-auto overscroll-y-contain" style={{ paddingTop: 'env(safe-area-inset-top)', paddingBottom: 'calc(92px + env(safe-area-inset-bottom))', paddingLeft: 'env(safe-area-inset-left)', paddingRight: 'env(safe-area-inset-right)' }}>
+          <AuthGate>{children}</AuthGate>
+        </div>
 
         <BottomNav />
       </body>
