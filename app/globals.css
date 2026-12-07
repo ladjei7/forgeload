@@ -33,6 +33,9 @@
   --font-mono: var(--font-geist-mono);
 }
 
+/* The page scrolls inside #app-scroll (app/layout.tsx); the document itself never scrolls. */
+html, body { height: 100%; overflow: hidden; overscroll-behavior: none; }
+
 body {
   background: var(--fl-bg);
   color: var(--fl-tx);
