@@ -126,13 +126,15 @@ export function recommendDouble(sessions: PastSession[], rx: Prescription, p: Ex
   let alternative: Recommendation['alternative'];
   let caution: string | undefined, cautionShort: string | undefined;
   const misses = sessionsBelowMin(history, rx, W);
+  // Each workout is judged by its own range; name the number only when they all share today's minimum.
+  const under = history.slice(0, misses).every(s => (s.prescription?.repMin || rx.repMin) === rx.repMin) ? `Under ${rx.repMin}` : 'Under your minimum';
   if (misses >= RULES.progression.belowMinSessions && W > 0) {
     const lighter = loadableWeight(p.load === 'assisted' ? W + p.step : W - p.step, u);
     if (lighter >= 0 && lighter !== W) {
       alternative = { weight: lighter, repsBySet: fill(rx.sets, rx.repMin), label: p.load === 'assisted' ? `Use ${w(lighter)} assistance` : `Use ${w(lighter)} today`,
-        reason: `Under ${rx.repMin} at ${w(W)} in your last ${misses} workouts. Staying is fine if today feels better; ${p.load === 'assisted' ? 'a little more assistance' : `${trim(p.step)} ${u} lighter`} lets you rebuild your reps.` };
+        reason: `${under} at ${w(W)} in your last ${misses} workouts. Staying is fine if today feels better; ${p.load === 'assisted' ? 'a little more assistance' : `${trim(p.step)} ${u} lighter`} lets you rebuild your reps.` };
       caution = alternative.reason;
-      cautionShort = `Under ${rx.repMin} at ${w(W)} for ${misses} workouts in a row.`;
+      cautionShort = `${under} at ${w(W)} for ${misses} workouts in a row.`;
     }
   } else if (misses === RULES.progression.belowMinSessions - 1 && W > 0) {
     details.push(`If you're under ${rx.repMin} again next time, Forgeload will offer a lighter option.`);

@@ -377,3 +377,36 @@ test('item 5: ambiguous mixed-weight history gives no number at all', () => {
     assert.equal(t.action, 'review'); assert.equal(t.weight, null); assert.equal(t.repsBySet, null);
   }
 });
+
+// Bug report (Dec 2026): Smith machine incline on Tue (2 x 8-10) and Sat (3 x 6-10) at 235 lb.
+// Saturdays were judged by Tuesday's minimum of 8, so in-range Saturdays counted as misses.
+test('same lift on two days with different ranges: each workout is judged by its own minimum', () => {
+  const smith = buildProfile({ equipment: 'Smith Machine', mechanic: 'compound', tracking: 'weight_reps' }, 'lb');
+  const tue = rx(2, 8, 10), sat = rx(3, 6, 10);
+  const h = [
+    sess([[235, 6], [235, 6], [235, 6]], { prescription: tue }),
+    sess([[235, 7], [235, 6], [235, 6]], { prescription: sat }),
+    sess([[235, 7], [235, 7]], { prescription: tue }),
+    sess([[235, 8], [235, 7], [235, 8]], { prescription: sat }),
+  ];
+  const t = recommend(h, tue, smith);
+  assert.equal(headline(t, 'lb'), '235 lb × 8, 8');
+  assert.equal(t.alternative, undefined);
+  assert.equal(t.cautionShort, undefined);
+  const s = recommend(h, sat, smith);
+  assert.equal(headline(s, 'lb'), '235 lb × 8, 8, 8');
+  assert.equal(s.alternative, undefined);
+});
+test('two ranges, really under each own minimum 3 times: the lighter option still appears, worded honestly', () => {
+  const tue = rx(2, 8, 10), sat = rx(3, 6, 10);
+  const h = [
+    sess([[235, 7], [235, 6]], { prescription: tue }),
+    sess([[235, 5], [235, 5], [235, 5]], { prescription: sat }),
+    sess([[235, 7], [235, 7]], { prescription: tue }),
+  ];
+  const t = recommend(h, tue, barbell);
+  assert.equal(t.alternative?.weight, 230);
+  assert.equal(t.cautionShort, 'Under your minimum at 235 lb for 3 workouts in a row.');
+  const same = recommend([sess([[235, 7], [235, 7]], { prescription: tue }), sess([[235, 7], [235, 6]], { prescription: tue }), sess([[235, 7], [235, 7]], { prescription: tue })], tue, barbell);
+  assert.equal(same.cautionShort, 'Under 8 at 235 lb for 3 workouts in a row.');
+});
