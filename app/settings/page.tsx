@@ -159,7 +159,7 @@ export default function SettingsPage() {
         <h2 className="mb-1 text-lg font-bold">Effort check-ins</h2>
         <p className="mb-3 text-sm text-fl-tx2">Optional ways to note how hard training felt. You can always skip them.</p>
         {([
-          ['ask', askEffort, 'Ask how hard it felt', 'One tap after your first and last exercise: Easy, Manageable, Very hard or Not sure.', () => saveEffort({ ask_effort: !askEffort })],
+          ['ask', askEffort, 'Ask how hard it felt', 'Up to two exercises per workout, taking turns so different exercises get asked. Optional, and you can rate any exercise yourself. It doesn’t change your targets.', () => saveEffort({ ask_effort: !askEffort })],
           ['rir', trackRir, 'Track reps in reserve (RIR)', 'Adds an optional box to each set: how many more clean reps you could have done. 0 = none left. For experienced lifters.', () => saveEffort({ track_rir: !trackRir })],
         ] as const).map(([id, on, title, sub, toggle]) => (
           <button key={id} role="switch" aria-checked={on} onClick={toggle} className="flex w-full items-center gap-3 rounded-xl py-2 text-left">

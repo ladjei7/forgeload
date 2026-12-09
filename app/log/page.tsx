@@ -10,6 +10,8 @@ import { supabase } from '../lib/supabase';
 import { latestForTarget, type PrevSet } from '../lib/progression';
 import { recommend, buildProfile, headline, stepText, type Recommendation, type ExerciseSettings, type PastSession } from '../lib/engine';
 import { toSessions, exerciseKey, type DbLog } from '../lib/engine/fromDb';
+import { pickCheckIns, recentlySwappedIn, SWAP_DAYS, type CheckInReason } from '../lib/effortCheckIns';
+import { loadEvents } from '../lib/events';
 import { resolveEntry, type Entry } from '../lib/setEntry';
 import { DELOAD_UNTIL_KEY, DELOAD_HINT, deloadByDefault, weekEnd } from '../lib/deload';
 import { savePrefs } from '../lib/prefs';
@@ -36,7 +38,7 @@ const EFFORTS: { id: Effort; title: string; sub: string }[] = [
   { id: 'easy', title: 'Easy', sub: 'I could have done many more reps' },
   { id: 'manageable', title: 'Manageable', sub: 'Challenging but controlled' },
   { id: 'very_hard', title: 'Very hard', sub: 'Close to my limit' },
-  { id: 'unsure', title: 'Not sure', sub: '' },
+  { id: 'unsure', title: 'Not sure', sub: 'I can’t tell yet' },
 ];
 type Rest = { end: number; total: number; paused?: number };
 type Session = { id: string; workout_day_id: string; started_at: string; is_deload?: boolean | null };
@@ -50,12 +52,17 @@ type Summary = {
 type HistRow = {
   exercise_name: string;
   exercise_id: string | null;
+  effort?: string | null;
   workout_sessions: { completed_at: string; is_deload?: boolean | null } | { completed_at: string; is_deload?: boolean | null }[] | null;
   exercise_sets: { set_number: number; reps: number; weight: number; set_type?: string | null; skipped?: boolean | null; rir?: number | null }[] | null;
   target_sets?: number | null; target_rep_min?: number | null; target_rep_max?: number | null;
 };
 
-const LS = { plan: 'fl-plan', rest: 'fl-rest', draft: (id: string) => `fl-draft-${id}`, swaps: (id: string) => `fl-swaps-${id}` };
+const LS = { plan: 'fl-plan', rest: 'fl-rest', draft: (id: string) => `fl-draft-${id}`, swaps: (id: string) => `fl-swaps-${id}`,
+  checkIns: (id: string) => `fl-checkins-${id}`, effortSkips: (id: string) => `fl-effort-skips-${id}`, effortAsked: 'fl-effort-asked' };
+// Effort check-ins: which exercises this workout asks about (fixed for the workout), which were skipped, and when
+// each exercise was last asked on this device (so a skipped question still rotates to other exercises).
+function readJson<T>(key: string, fallback: T): T { try { const v = JSON.parse(lsGet(key) ?? 'null'); return v && typeof v === 'object' ? v as T : fallback; } catch { return fallback; } }
 // A swap-for-today is remembered per session so a reload mid-workout keeps it. The plan itself is not touched unless the user asks.
 type Swap = { name: string; id: string | null; fromName: string; fromId: string | null };
 function readSwaps(sessionId: string | undefined): Record<string, Swap> { if (!sessionId) return {}; try { return JSON.parse(lsGet(LS.swaps(sessionId)) ?? '{}'); } catch { return {}; } }
@@ -103,7 +110,13 @@ export default function LogPage() {
   const [askEffort, setAskEffort] = useState(true);
   const [trackRir, setTrackRir] = useState(false);
   const [efforts, setEfforts] = useState<Record<string, Effort | null>>({}); // by exercise name, this workout
-  const [effortOpen, setEffortOpen] = useState<Record<string, boolean>>({}); // re-opened to change, or skipped (false)
+  const [effortOpen, setEffortOpen] = useState<Record<string, boolean>>({}); // open to answer or change (by exercise name)
+  // Proactive check-ins: at most two exercises per workout (app/lib/effortCheckIns.ts), by plan exercise id.
+  const [skipsVersion, setSkipsVersion] = useState(0); // bumped when a check-in is skipped (skips live in localStorage)
+  const [lastEffortAt, setLastEffortAt] = useState<Record<string, string>>({}); // by plan exercise name, from past workouts
+  const [histReady, setHistReady] = useState(false);
+  const [prefsReady, setPrefsReady] = useState(false); // the effort setting is known (no picks before it, none when it's off)
+  const [recentSwapIds, setRecentSwapIds] = useState<Set<string> | null>(null);
   // First-workout calibration: after set 1 of a new exercise, adjust the rest of today's sets.
   const [calib, setCalib] = useState<Record<string, { feel: 'light' | 'right' | 'heavy'; weight: number }>>({});
   const [summary, setSummary] = useState<Summary | null>(null);
@@ -174,7 +187,9 @@ export default function LogPage() {
     } catch { setExSettings({}); }
 
     // History for these exercises, from COMPLETED sessions only.
+    setHistReady(false);
     const prevMap: Record<string, Prev> = {};
+    const lastEff: Record<string, string> = {};
     const bestSets: Record<string, { weight: number; reps: number; score: number }> = {};
     if (list.length) {
       // A past log belongs to a plan exercise if it has the same exercise_id (survives renames)
@@ -183,7 +198,7 @@ export default function LogPage() {
       const ids = list.map(e => e.exercise_id).filter(Boolean).join(',');
       const { data: hist } = await supabase
         .from('exercise_logs')
-        .select('exercise_name, exercise_id, target_sets, target_rep_min, target_rep_max, workout_sessions!inner(id, completed_at, is_deload), exercise_sets(set_number, reps, weight, set_type, skipped, rir)')
+        .select('exercise_name, exercise_id, effort, target_sets, target_rep_min, target_rep_max, workout_sessions!inner(id, completed_at, is_deload), exercise_sets(set_number, reps, weight, set_type, skipped, rir)')
         .or(ids ? `exercise_name.in.(${quoted}),exercise_id.in.(${ids})` : `exercise_name.in.(${quoted})`)
         .not('workout_sessions.completed_at', 'is', null)
         .limit(1000);
@@ -197,6 +212,7 @@ export default function LogPage() {
         const sess = one(r.workout_sessions);
         const at = sess?.completed_at ?? '';
         const isDeload = !!sess?.is_deload;
+        if (r.effort && at && at > (lastEff[key] ?? '')) lastEff[key] = at;
         // "Previous" lines up with today's working sets: warm-ups, drop sets and skipped sets are left out.
         (byName[key] ??= []).push({ at, is_deload: isDeload, sets: (r.exercise_sets ?? []).filter(s => !s.skipped && s.set_type !== 'warmup' && s.set_type !== 'drop') });
         (logsByName[key] ??= []).push(r as unknown as DbLog);
@@ -214,6 +230,8 @@ export default function LogPage() {
       }
       setHistory(Object.fromEntries(Object.entries(logsByName).map(([k, v]) => [k, toSessions(v, getUnit())])));
     } else setHistory({});
+    setLastEffortAt(lastEff);
+    setHistReady(true);
     setPrev(prevMap);
     setBestSet(bestSets);
 
@@ -309,6 +327,7 @@ export default function LogPage() {
         ]);
         const p = prefs as { ask_effort: boolean | null; track_rir: boolean | null; deload_until?: string | null } | null;
         if (p) { setAskEffort(p.ask_effort !== false); setTrackRir(p.track_rir === true); }
+        setPrefsReady(true);
         // "Rest of this week as deload" lives on the account (any device); this device keeps a copy for offline.
         if (p && p.deload_until !== undefined) {
           lsSet(DELOAD_UNTIL_KEY, p.deload_until);
@@ -346,6 +365,7 @@ export default function LogPage() {
       } catch {
         setError('Could not load your workout. Check your connection and refresh.');
       } finally {
+        setPrefsReady(true);
         setLoading(false);
       }
     })();
@@ -415,6 +435,39 @@ export default function LogPage() {
     return t;
   }, [exercises, history, profiles]);
 
+  // Effort check-ins. Recent plan swaps come from the behavior log (best effort: none if it can't load).
+  useEffect(() => { void loadEvents(SWAP_DAYS).then(ev => setRecentSwapIds(recentlySwappedIn(ev))); }, []);
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- skipsVersion re-reads storage after a skip
+  const effortSkips = useMemo(() => (session ? readJson<Record<string, boolean>>(LS.effortSkips(session.id), {}) : {}), [session, skipsVersion]);
+  // Picked once per workout from data before today, then fixed (a reload or a swap keeps the same picks).
+  const checkInPlan = useMemo(() => {
+    if (!session || !prefsReady || !askEffort || !histReady || recentSwapIds === null || !exercises.length) return { map: {} as Record<string, CheckInReason>, fresh: false };
+    const stored = readJson<Record<string, CheckInReason> | null>(LS.checkIns(session.id), null);
+    if (stored) return { map: stored, fresh: false };
+    const asked = readJson<Record<string, string>>(LS.effortAsked, {});
+    const sw = readSwaps(session.id);
+    const latest = (a?: string, b?: string) => (a && b ? (a > b ? a : b) : a || b || null);
+    const picks = pickCheckIns(session.id, exercises.map(ex => ({
+      id: ex.id, key: exerciseKey(ex), rx: { sets: ex.target_sets, repMin: ex.rep_min, repMax: ex.rep_max },
+      history: history[ex.exercise_name] ?? [], lastAskedAt: latest(lastEffortAt[ex.exercise_name], asked[exerciseKey(ex)]),
+      swapped: !!sw[ex.id] || (!!ex.exercise_id && recentSwapIds.has(ex.exercise_id)),
+    })));
+    return { map: Object.fromEntries(picks.map(p => [p.id, p.reason])) as Record<string, CheckInReason>, fresh: true };
+  }, [session, prefsReady, askEffort, histReady, recentSwapIds, exercises, history, lastEffortAt]);
+  const checkIns = checkInPlan.map;
+  // Remember the picks for this workout, and when each exercise was last asked (so the rotation moves on even if skipped).
+  useEffect(() => {
+    if (!session || !checkInPlan.fresh) return;
+    const asked = readJson<Record<string, string>>(LS.effortAsked, {});
+    const at = new Date().toISOString();
+    for (const ex of exercises) if (checkInPlan.map[ex.id]) asked[exerciseKey(ex)] = at;
+    lsSet(LS.checkIns(session.id), JSON.stringify(checkInPlan.map));
+    lsSet(LS.effortAsked, JSON.stringify(asked));
+  }, [session, checkInPlan, exercises]);
+  /** This exercise is finished and its check-in question is waiting (on, picked, not answered, not skipped). */
+  const effortPending = (ex: PlanEx, rs: SetRow[] = rows[ex.id] ?? []) =>
+    askEffort && !!session && !!checkIns[ex.id] && rs.length > 0 && rs.every(r => r.done) && !efforts[ex.exercise_name] && !effortSkips[ex.id];
+
   const restLeft = rest ? (rest.paused ?? Math.max(0, Math.ceil((rest.end - now) / 1000))) : 0;
   const elapsed = session ? Math.max(0, Math.floor((now - Date.parse(session.started_at)) / 1000)) : 0;
   const clock = (sec: number) => (sec >= 3600 ? `${Math.floor(sec / 3600)}:${String(Math.floor((sec % 3600) / 60)).padStart(2, '0')}:${String(sec % 60).padStart(2, '0')}` : mmss(sec));
@@ -424,11 +477,19 @@ export default function LogPage() {
   // ---------- actions ----------
 
   /** After a set, keep the next one on screen above the rest timer: the next row, or the next exercise's first row. */
-  function bringNextIntoView(ex: PlanEx, i: number) {
+  function bringNextIntoView(ex: PlanEx, i: number, afterQuestion = false) {
     const rs = rowsRef.current[ex.id] ?? [];
+    // (rowsRef can lag one render behind: the set just logged, i, counts as done.)
+    if (!afterQuestion && askEffort && checkIns[ex.id] && rs.length > 0 && rs.every((r, k) => k === i || r.done) && !efforts[ex.exercise_name] && !effortSkips[ex.id]) {
+      // The check-in sits right under the last set: keep it in view (rest keeps running). In Focus mode, stay on this exercise.
+      if (focus) setFocusId(ex.id);
+      setTimeout(() => document.getElementById(`effort-${ex.id}`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }), 200);
+      return;
+    }
     const nextHere = rs.findIndex((r, k) => k > i && !r.done);
     const idx = exercises.findIndex(e => e.id === ex.id);
     const nextEx = nextHere >= 0 ? null : exercises.slice(idx + 1).find(e => (rowsRef.current[e.id] ?? []).some(r => !r.done));
+    if (afterQuestion && focus) setFocusId('');
     const id = focus ? 'focus-entry' : nextHere >= 0 ? `set-${ex.id}-${nextHere}` : nextEx ? `set-${nextEx.id}-${(rowsRef.current[nextEx.id] ?? []).findIndex(r => !r.done)}` : '';
     if (!id) return;
     setTimeout(() => document.getElementById(id)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }), 120);
@@ -611,11 +672,19 @@ export default function LogPage() {
     if (!session) return;
     const logId = logIdFor(ex);
     addOp({ opId: newId(), kind: 'effort', sessionId: session.id, at: clockNow(), logId, effort: e });
+    const wasPending = effortPending(ex);
     setEfforts(m => ({ ...m, [ex.exercise_name]: e }));
     setEffortOpen(m => ({ ...m, [ex.exercise_name]: false }));
     // The finished card folds to one line, which moves the page up: bring the next exercise back on screen.
-    bringNextIntoView(ex, (rowsRef.current[ex.id] ?? []).length - 1);
+    if (wasPending) bringNextIntoView(ex, (rowsRef.current[ex.id] ?? []).length - 1, true);
     void syncNow();
+  }
+  function skipEffort(ex: PlanEx) {
+    const wasPending = effortPending(ex);
+    setEffortOpen(m => ({ ...m, [ex.exercise_name]: false }));
+    if (!session || !wasPending) return;
+    lsSet(LS.effortSkips(session.id), JSON.stringify({ ...effortSkips, [ex.id]: true })); setSkipsVersion(v => v + 1);
+    bringNextIntoView(ex, (rowsRef.current[ex.id] ?? []).length - 1, true);
   }
 
   function addSet(ex: PlanEx) {
@@ -703,20 +772,27 @@ export default function LogPage() {
   // Typed numbers: bright and semi-bold. Suggested numbers (placeholders): dimmer and regular weight, still readable.
   const inputCls = 'h-12 w-full min-w-0 rounded-xl border border-fl-field bg-fl-bg text-center text-xl font-semibold tabular-nums text-fl-tx outline-none placeholder:font-normal placeholder:text-fl-tx2/75 focus:border-fl-acc focus-visible:ring-2 focus-visible:ring-fl-acc/50 disabled:opacity-40';
 
-  /** After the first and last exercise: one optional tap about how hard it felt. Never blocks anything. */
+  /**
+   * Effort, in plain words (not reps in reserve). Asked by itself only for this workout's check-ins (at most two),
+   * once the exercise is finished; any exercise can be rated by hand. Optional, never blocks logging or the rest timer.
+   */
   const effortBlock = (ex: PlanEx, rs: SetRow[]) => {
-    if (!askEffort || !session || !rs.length || !rs.every(r => r.done)) return null;
-    if (ex.id !== exercises[0]?.id && ex.id !== exercises[exercises.length - 1]?.id) return null;
+    if (!session || !rs.length) return null;
+    const complete = rs.every(r => r.done);
+    const doneAny = rs.some(r => r.done);
     const chosen = efforts[ex.exercise_name];
     const open = effortOpen[ex.exercise_name];
+    const pending = effortPending(ex, rs);
     if (chosen && !open) return (
-      <p className="mt-3 text-sm text-fl-tx2">Felt: <span className="font-semibold text-fl-tx">{EFFORTS.find(e => e.id === chosen)?.title}</span>
-        <button onClick={() => setEffortOpen(m => ({ ...m, [ex.exercise_name]: true }))} className="ml-2 underline underline-offset-2">Change</button></p>
+      <p className="mt-2 flex items-center text-sm text-fl-tx2">Felt: <span className="ml-1 font-semibold text-fl-tx">{EFFORTS.find(e => e.id === chosen)?.title}</span>
+        <button onClick={() => setEffortOpen(m => ({ ...m, [ex.exercise_name]: true }))} className="-my-2 ml-1 h-11 min-w-11 px-2 underline underline-offset-2">Change</button></p>
     );
-    if (!chosen && open === false) return null; // skipped
-    return (
-      <div className="mt-3 rounded-xl bg-fl-s2 p-3" role="group" aria-label={`How challenging was ${ex.exercise_name}?`}>
-        <p className="mb-2 font-semibold">How challenging was that?</p>
+    if (open || pending) return (
+      <div id={`effort-${ex.id}`} className="mt-3 scroll-mb-[150px] rounded-xl bg-fl-s2 p-3" role="group" aria-label={`How challenging was ${ex.exercise_name}?`}>
+        <div className="mb-2 flex items-baseline justify-between gap-2">
+          <p className="font-semibold">How challenging was that?</p>
+          <span className="shrink-0 text-xs text-fl-tx2">Optional</span>
+        </div>
         <div className="grid grid-cols-2 gap-2">
           {EFFORTS.map(e => (
             <button key={e.id} onClick={() => answerEffort(ex, e.id)} aria-pressed={chosen === e.id}
@@ -725,9 +801,12 @@ export default function LogPage() {
             </button>
           ))}
         </div>
-        <button onClick={() => setEffortOpen(m => ({ ...m, [ex.exercise_name]: false }))} className="mt-2 h-10 text-sm text-fl-tx2 underline-offset-2 hover:underline">Skip</button>
+        <button onClick={() => skipEffort(ex)} className="mt-1 h-11 text-sm text-fl-tx2 underline-offset-2 hover:underline">{chosen ? 'Keep my answer' : pending ? 'Not now' : 'Cancel'}</button>
       </div>
     );
+    // Rate by hand: any exercise with a logged set (in Focus mode, only once it's finished, to keep logging clean).
+    if (!doneAny || (focus && !complete)) return null;
+    return <button onClick={() => setEffortOpen(m => ({ ...m, [ex.exercise_name]: true }))} className="-mb-2 mt-1 h-11 text-sm text-fl-tx2 underline underline-offset-2">Rate effort</button>;
   };
   /** One tap after the first set of a brand-new exercise; prefills the remaining sets. */
   const calibBlock = (ex: PlanEx, rs: SetRow[], bw: boolean) => {
@@ -918,7 +997,7 @@ export default function LogPage() {
           assisted ? 'Weight is the assistance' : '', m?.unilateral ? 'Reps are per side' : ''].filter(Boolean).join(' · ');
         const so = settingsOpen[ex.id];
         // A finished exercise folds to one line (sets + Show) once its effort question is answered or not asked.
-        const folded = !!session && !focus && rs.length > 0 && rs.every(r => r.done && r.state !== 'failed') && (!askEffort || efforts[ex.exercise_name] !== undefined) && !openDone[ex.id];
+        const folded = !!session && !focus && rs.length > 0 && rs.every(r => r.done && r.state !== 'failed') && !effortPending(ex, rs) && !effortOpen[ex.exercise_name] && !openDone[ex.id];
         return (
           <section key={ex.id} aria-label={ex.exercise_name} className={`${card} mb-3 ${currentEx === ex.id ? '!border-fl-field' : ''} ${folded ? '!py-3' : ''}`}>
             <div className="flex items-baseline justify-between gap-2">
@@ -927,7 +1006,7 @@ export default function LogPage() {
             </div>
             {folded ? (
               <div className="flex items-center justify-between gap-2 text-sm text-fl-tx2">
-                <span className="truncate tabular-nums">{rs.map(r => `${r.weight}×${r.reps}`).join(', ')}</span>
+                <span className="truncate tabular-nums">{rs.map(r => `${r.weight}×${r.reps}`).join(', ')}{efforts[ex.exercise_name] ? ` · ${EFFORTS.find(e => e.id === efforts[ex.exercise_name])?.title}` : ''}</span>
                 <button onClick={() => setOpenDone(o => ({ ...o, [ex.id]: true }))} aria-expanded="false" className="-my-1.5 h-11 min-w-11 shrink-0 px-2 text-xs font-semibold underline underline-offset-2">Show</button>
               </div>
             ) : <>
