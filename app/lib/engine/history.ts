@@ -24,14 +24,17 @@ export function comparable(s: PastSession, rx: Prescription): boolean {
 
 /**
  * How many of the most recent comparable sessions in a row were at `weight` with the weakest working set
- * under the bottom of the range. Stops at the first session that doesn't match.
+ * under the bottom of the range THAT SESSION WAS DONE IN (today's range for old rows without one).
+ * The same lift on two days with different ranges (Tue 8-10, Sat 6-10) must not judge Saturday by
+ * Tuesday's minimum. Stops at the first session that doesn't match.
  */
 export function sessionsBelowMin(newestFirst: PastSession[], rx: Prescription, weight: number): number {
   let n = 0;
   for (const s of newestFirst) {
     if (!comparable(s, rx)) break;
     const r = readWorking(s.sets);
-    if (r.kind !== 'ok' || r.weight !== weight || Math.min(...r.reps) >= rx.repMin) break;
+    const min = s.prescription?.repMin || rx.repMin;
+    if (r.kind !== 'ok' || r.weight !== weight || Math.min(...r.reps) >= min) break;
     n++;
   }
   return n;
