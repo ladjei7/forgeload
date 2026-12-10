@@ -266,7 +266,7 @@ export default function HomePage() {
                 {data.recent.map(r => (
                   <li key={r.id} className="flex items-center justify-between border-b border-fl-line pb-2 last:border-0 last:pb-0">
                     <span className="font-semibold">{r.dayName}</span>
-                    <span className="text-sm text-fl-tx2">{when(r.completedAt)} · {r.sets} sets</span>
+                    <span className="text-sm text-fl-tx2">{when(r.completedAt)} · {r.sets} {r.sets === 1 ? 'set' : 'sets'}</span>
                   </li>
                 ))}
               </ul>

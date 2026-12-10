@@ -54,7 +54,11 @@ export function recommendDouble(sessions: PastSession[], rx: Prescription, p: Ex
       : `No history yet. Aim for ${rx.repMin}-${rx.repMax} clean reps.`;
     const short = timedLoad ? `First time: pick a weight you could hold a bit past ${rx.repMax}s.`
       : p.load === 'external' ? `First time: pick a weight you could do about ${rx.repMax + 2} times.` : p.measure === 'seconds' ? `First time: hold ${rx.repMin}-${rx.repMax}s with good form.` : `First time: aim for ${rx.repMin}-${rx.repMax} clean reps.`;
-    return { ...base, action: 'start', weight: null, repsBySet: fill(rx.sets, rx.repMax), short, reason: first, details: ['After this workout, targets build on what you actually log.'], basedOn: null };
+    // Someone who can't judge "about 12 times" yet gets a simple way in: start light and build up set by set.
+    const unsure = p.load === 'external'
+      ? [`Not sure what you could do ${timedLoad ? `for ${rx.repMax}+ seconds` : `${rx.repMax + 2} times`}? Start with the lightest weight, do one easy set, then go up a little each set while every ${timedLoad ? 'second' : 'rep'} still looks and feels the same. Stop going up when the last ${timedLoad ? 'seconds' : 'reps'} get hard.`]
+      : [];
+    return { ...base, action: 'start', weight: null, repsBySet: fill(rx.sets, rx.repMax), short, reason: first, details: [...unsure, 'After this workout, targets build on what you actually log.'], basedOn: null };
   }
 
   const when = date(latest.at);
