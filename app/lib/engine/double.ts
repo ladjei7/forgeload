@@ -13,11 +13,11 @@
 import { RULES } from '../rules.ts';
 import { readWorking } from './sets.ts';
 import { comparable, eligible, sessionsBelowMin } from './history.ts';
-import { loadableWeight, stepText, trim } from './loading.ts';
+import { stepFrom, stepText, trim } from './loading.ts';
 import { restFor } from './rest.ts';
 import type { ExerciseProfile, PastSession, Prescription, ProgressionStrategy, Recommendation } from './types.ts';
 
-export const DOUBLE_VERSION = 'double-2';
+export const DOUBLE_VERSION = 'double-3'; // 3: exact custom steps, realized assistance change, timed first-time wording
 
 /** Per-set targets while holding the weight. Exported for tests. */
 export function holdTargets(prev: number[], rx: Prescription, add: number = RULES.progression.repsAddedPerSession, by = 1): number[] {
@@ -41,16 +41,19 @@ export function recommendDouble(sessions: PastSession[], rx: Prescription, p: Ex
   const unitWord = p.measure === 'seconds' ? 's' : '';
   const reps = (r: number[]) => `${list(r)}${unitWord}`;
   const what = p.measure === 'seconds' ? 'seconds' : 'reps';
-  const base = { strategy: 'double', version: DOUBLE_VERSION, measure: p.measure, restSeconds: restFor(p, rx) } as const;
+  const base = { strategy: 'double', version: DOUBLE_VERSION, measure: p.measure, load: p.load, restSeconds: restFor(p, rx) } as const;
   const history = eligible(sessions);
   const latest = history.at(0);
 
   if (!latest) {
-    const first = p.load === 'external'
-      ? `No history yet. Pick a weight you could do about ${rx.repMax + 2} times with good form, and stop at ${rx.repMax}.`
+    const timedLoad = p.load === 'external' && p.measure === 'seconds';
+    const first = timedLoad
+      ? `No history yet. Pick a weight you could hold a little longer than ${rx.repMax} seconds with good form, and stop at ${rx.repMax} seconds.`
+      : p.load === 'external' ? `No history yet. Pick a weight you could do about ${rx.repMax + 2} times with good form, and stop at ${rx.repMax}.`
       : p.measure === 'seconds' ? `No history yet. Hold for ${rx.repMin}-${rx.repMax} seconds with good form.`
       : `No history yet. Aim for ${rx.repMin}-${rx.repMax} clean reps.`;
-    const short = p.load === 'external' ? `First time: pick a weight you could do about ${rx.repMax + 2} times.` : p.measure === 'seconds' ? `First time: hold ${rx.repMin}-${rx.repMax}s with good form.` : `First time: aim for ${rx.repMin}-${rx.repMax} clean reps.`;
+    const short = timedLoad ? `First time: pick a weight you could hold a bit past ${rx.repMax}s.`
+      : p.load === 'external' ? `First time: pick a weight you could do about ${rx.repMax + 2} times.` : p.measure === 'seconds' ? `First time: hold ${rx.repMin}-${rx.repMax}s with good form.` : `First time: aim for ${rx.repMin}-${rx.repMax} clean reps.`;
     return { ...base, action: 'start', weight: null, repsBySet: fill(rx.sets, rx.repMax), short, reason: first, details: ['After this workout, targets build on what you actually log.'], basedOn: null };
   }
 
@@ -80,11 +83,14 @@ export function recommendDouble(sessions: PastSession[], rx: Prescription, p: Ex
 
   if (allTop) {
     if (p.load === 'assisted') {
-      const next = Math.max(0, loadableWeight(W - p.step, u));
+      const next = Math.max(0, stepFrom(W, -1, p));
+      const less = trim(W - next); // what is actually taken off: never more than the assistance there was
       return { ...base, action: 'less_assistance', weight: next, repsBySet: fill(rx.sets, rx.repMin), basedOn,
-        short: `Every set hit ${rx.repMax}: ${trim(W - next)} ${u} less assistance.`,
-        reason: `You reached ${rx.repMax} on every set. Use ${w(next)} of assistance (${trim(p.step)} ${u} less) and aim for ${rx.repMin}+.`,
-        details: [...details, `Less assistance means more of your own bodyweight. Step: ${stepText(p)}.`] };
+        short: next === 0 ? `Every set hit ${rx.repMax}: try it without assistance.` : `Every set hit ${rx.repMax}: ${less} ${u} less assistance.`,
+        reason: next === 0
+          ? `You reached ${rx.repMax} on every set with ${w(W)} of assistance. Try it with no assistance (${less} ${u} less) and aim for ${rx.repMin}+.`
+          : `You reached ${rx.repMax} on every set. Use ${w(next)} of assistance (${less} ${u} less) and aim for ${rx.repMin}+.`,
+        details: [...details, `Less assistance means more of your own bodyweight. Step: ${stepText(p)}${next === 0 && W < p.step ? `; only ${less} ${u} was left to take off` : ''}.`] };
     }
     if (p.load === 'bodyweight' && W === 0) {
       return { ...base, action: 'harder_variation', weight: null, repsBySet: fill(rx.sets, p.measure === 'seconds' ? rx.repMax : rx.repMin), basedOn,
@@ -94,7 +100,12 @@ export function recommendDouble(sessions: PastSession[], rx: Prescription, p: Ex
           : `You reached ${rx.repMax} on every set. Add a little weight or use a harder variation, then aim for ${rx.repMin}+.`,
         details };
     }
-    const next = loadableWeight(W + p.step, u);
+    const next = stepFrom(W, 1, p);
+    if (next <= W) // can't happen with a valid step; say so rather than "go up" to the same weight
+      return { ...base, action: 'hold', weight: W, repsBySet: fill(rx.sets, rx.repMax), basedOn,
+        short: `Every set hit ${rx.repMax}${unitWord}: your step is too small to load.`,
+        reason: `You reached ${rx.repMax}${unitWord} on every set at ${w(W)}, but a ${stepText(p)} step rounds to the same weight. Set a step of at least 0.1 ${u} for this exercise.`,
+        details };
     const jump = W > 0 ? (next - W) / W : 0;
     return { ...base, action: 'add_weight', weight: next, repsBySet: fill(rx.sets, rx.repMin), basedOn,
       short: `Every set hit ${rx.repMax}${unitWord}: up ${trim(next - W)} ${u}${p.perDumbbell ? ' per dumbbell' : ''}.`,
@@ -121,7 +132,7 @@ export function recommendDouble(sessions: PastSession[], rx: Prescription, p: Ex
   else if (raised.length === 1) reason = `${stay} and aim for at least ${t.at(raised[0])}${unitWord} on set ${raised[0] + 1}. Keep the other sets at least where they were.`;
   else reason = `${stay} and add a little on your weakest sets.`;
   details.push('Targets are a minimum: do more if you can. Next time builds on what you actually log.');
-  details.push(`Once every set reaches ${rx.repMax}${unitWord}, ${p.load === 'assisted' ? 'use less assistance' : W === 0 ? 'make it harder' : `go up to ${w(loadableWeight(W + p.step, u))}`}.`);
+  details.push(`Once every set reaches ${rx.repMax}${unitWord}, ${p.load === 'assisted' ? 'use less assistance' : W === 0 ? 'make it harder' : `go up to ${w(stepFrom(W, 1, p))}`}.`);
 
   let alternative: Recommendation['alternative'];
   let caution: string | undefined, cautionShort: string | undefined;
@@ -129,7 +140,7 @@ export function recommendDouble(sessions: PastSession[], rx: Prescription, p: Ex
   // Each workout is judged by its own range; name the number only when they all share today's minimum.
   const under = history.slice(0, misses).every(s => (s.prescription?.repMin || rx.repMin) === rx.repMin) ? `Under ${rx.repMin}` : 'Under your minimum';
   if (misses >= RULES.progression.belowMinSessions && W > 0) {
-    const lighter = loadableWeight(p.load === 'assisted' ? W + p.step : W - p.step, u);
+    const lighter = stepFrom(W, p.load === 'assisted' ? 1 : -1, p);
     if (lighter >= 0 && lighter !== W) {
       alternative = { weight: lighter, repsBySet: fill(rx.sets, rx.repMin), label: p.load === 'assisted' ? `Use ${w(lighter)} assistance` : `Use ${w(lighter)} today`,
         reason: `${under} at ${w(W)} in your last ${misses} workouts. Staying is fine if today feels better; ${p.load === 'assisted' ? 'a little more assistance' : `${trim(p.step)} ${u} lighter`} lets you rebuild your reps.` };

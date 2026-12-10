@@ -24,9 +24,9 @@ test('export: blocks in workout order, sets by number, each with its own prescri
   assert.equal(rows.length, 3, 'exactly three sets');
   // exercise, set, weight, reps, rir, effort, order, prescribed sets, prescribed reps, type, log, set
   assert.deepEqual(rows.map(r => r.slice(4)), [
-    ['Cable Row', '1', '80', '5', '1', 'very_hard', '1', '1', '4-6', 'working', 'L1', 's1'],
-    ['Cable Row', '1', '60', '10', '2', 'easy', '2', '2', '8-12', 'working', 'L2', 's2'],
-    ['Cable Row', '2', '60', '9', '2', 'easy', '2', '2', '8-12', 'working', 'L2', 's3'],
+    ['Cable Row', '1', '80', '5', '1', 'very_hard', '1', '1', '4-6', 'working', 'L1', 's1', 'reps', 'load'],
+    ['Cable Row', '1', '60', '10', '2', 'easy', '2', '2', '8-12', 'working', 'L2', 's2', 'reps', 'load'],
+    ['Cable Row', '2', '60', '9', '2', 'easy', '2', '2', '8-12', 'working', 'L2', 's3', 'reps', 'load'],
   ]);
 });
 test('export CSV: the first ten columns are unchanged (existing spreadsheets keep working)', () => {
@@ -67,4 +67,13 @@ test('Home: a lift that is NOT repeated behaves exactly as before (all its histo
   const plan = [{ id: 'pe1', name: 'Bench', exerciseId: 'b', sets: 3, repMin: 8, repMax: 10 }];
   const hist = [{ id: 'x', sessionId: 'tue', planExerciseId: 'other-day', name: 'Bench', exerciseId: 'b', at: '2026-12-01T10:00:00Z', prescription: { sets: 3, repMin: 8, repMax: 10 }, sets: [1, 2, 3].map(n => ({ set_number: n, weight: 100, reps: 10 })) }];
   assert.equal(summarize(plan, hist, 'lb')[0].target.weight, 105);
+});
+
+test('export CSV: timed and assisted sets say what their numbers mean (appended columns)', () => {
+  const sess = { id: 'T', completed_at: '2026-12-10T08:59:00Z', session_date: '2026-12-10', day_name: 'Core', is_deload: false, exercise_logs: [
+    { id: 'P', exercise_name: 'Plank', exercise_id: 'plank', exercise_sets: [{ id: 'p1', set_number: 1, weight: 0, reps: 40, set_type: 'working' }] },
+    { id: 'A', exercise_name: 'Assisted Pull-up', exercise_id: 'apu', exercise_sets: [{ id: 'a1', set_number: 1, weight: 40, reps: 8, set_type: 'working' }] },
+  ] };
+  const rows = setsCsv({ sessions: [sess], exercise_tracking: { plank: { tracking_type: 'duration' }, apu: { tracking_type: 'assisted_reps' } } }).trim().split('\n').slice(1).map(r => r.split(','));
+  assert.deepEqual(rows.map(r => r.slice(-2)), [['seconds', 'bodyweight'], ['reps', 'assistance']]);
 });

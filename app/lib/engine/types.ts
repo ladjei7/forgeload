@@ -49,6 +49,7 @@ export type Recommendation = {
   weight: number | null;          // display unit; assistance for assisted exercises; null = no number to suggest
   repsBySet: number[] | null;     // one target per planned set (reps or seconds); null = none
   measure: 'reps' | 'seconds';
+  load?: LoadKind;                // what `weight` means: a load, added weight, or assistance (shown as "assist")
   restSeconds: number;
   short: string;                  // one short line shown on the card by default
   reason: string;                 // the full sentence, shown under "Why?" 

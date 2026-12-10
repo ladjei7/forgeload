@@ -1,51 +1,57 @@
-import { workingSet, latestForTarget, defaultRestSeconds, type PrevSet } from './progression.ts';
+import { workingSet, defaultRestSeconds, type PrevSet } from './progression.ts';
 import { recommend, buildProfile, type ExerciseProfile, type Recommendation } from './engine/index.ts';
-import { show, type Unit } from './units.ts';
+import type { Unit } from './units.ts';
 import { RULES } from './rules.ts';
-import { historyForBlock, type Occ } from './occurrence.ts';
+import { liveHistory, historyUnavailable, type LiveRow } from './liveHistory.ts';
 
 export type HistEntry = { id?: string | null; sessionId?: string | null; planExerciseId?: string | null; name: string; exerciseId: string | null; at: string; is_deload?: boolean | null; sets: { set_number: number; reps: number; weight: number; set_type?: string | null; skipped?: boolean | null }[]; prescription?: { sets: number; repMin: number; repMax: number } | null };
 export type PlanExLite = { id?: string; name: string; exerciseId: string | null; sets: number; repMin: number; repMax: number };
 export type ExSummary = { name: string; sets: number; repMin: number; repMax: number; last: PrevSet[] | null; lastShown: PrevSet | null; target: Recommendation };
 
-const mineOf = (hist: HistEntry[], ex: { name: string; exerciseId: string | null }) => {
-  const nm = ex.name.trim().toLowerCase();
-  return hist.filter(h => (ex.exerciseId && h.exerciseId === ex.exerciseId) || (!h.exerciseId && h.name.trim().toLowerCase() === nm) || (!ex.exerciseId && h.name.trim().toLowerCase() === nm));
-};
+/** HistEntry (Home's shape) as a live-history row. Entries without ids get stable ones from their position. */
+export function toLiveRows(hist: HistEntry[]): LiveRow[] {
+  return hist.map((h, i) => ({ id: h.id ?? `h${String(i).padStart(6, '0')}`, workout_session_id: h.sessionId ?? `s${h.at}`, plan_exercise_id: h.planExerciseId ?? null,
+    exercise_name: h.name, exercise_id: h.exerciseId, target_sets: h.prescription?.sets ?? null, target_rep_min: h.prescription?.repMin ?? null, target_rep_max: h.prescription?.repMax ?? null,
+    workout_sessions: { completed_at: h.at, is_deload: h.is_deload ?? false }, exercise_sets: h.sets }));
+}
 
-/** Sets of the session next time builds on (most recent non-deload). Matches by exercise id first, then by name. */
+/** Sets of the session next time builds on (most recent non-deload), in stored pounds. Same rule as Train. */
 export function lastSets(hist: HistEntry[], ex: { name: string; exerciseId: string | null }): PrevSet[] | null {
-  const latest = latestForTarget(mineOf(hist, ex));
-  if (!latest) return null;
-  return [...latest.sets].filter(s => !s.skipped && s.set_type !== 'warmup' && s.set_type !== 'drop').sort((a, b) => a.set_number - b.set_number).map(s => ({ reps: s.reps, weight: s.weight }));
+  return liveHistory([{ id: 'x', exercise_name: ex.name, exercise_id: ex.exerciseId }], toLiveRows(hist), 'lb').prev.x;
 }
 
 /**
- * Up-next summary with the same engine as the workout screen. Weights in `hist` are stored pounds;
- * `profileFor` gives each exercise's profile (equipment, step), defaulting to plain weight x reps.
+ * Up-next summary: the same history path (lib/liveHistory) and engine as the workout screen. Weights in `hist`
+ * are stored pounds; `profileFor` gives each exercise's profile (equipment, step), defaulting to plain weight x reps.
+ * `failed`: past workouts could not be read, so no target is guessed.
  */
-export function summarize(plan: PlanExLite[], hist: HistEntry[], unit: Unit = 'lb', profileFor: (p: PlanExLite) => ExerciseProfile = () => buildProfile(null, unit)): ExSummary[] {
-  // Same per-block rule as the workout screen: a lift in the day twice learns each block from its own past block (FL-01).
-  const occs: Occ[] = plan.filter(p => p.id).map(p => ({ id: p.id!, exercise_name: p.name, exercise_id: p.exerciseId }));
-  const asLog = (h: HistEntry) => ({ ...h, id: h.id ?? null, workout_session_id: h.sessionId ?? null, plan_exercise_id: h.planExerciseId ?? null, exercise_name: h.name, exercise_id: h.exerciseId });
-  return plan.map(p => {
-    const forBlock = (h: HistEntry[]) => p.id ? historyForBlock({ id: p.id, exercise_name: p.name, exercise_id: p.exerciseId }, occs, h.map(asLog)) as unknown as HistEntry[] : h;
-    const raw = lastSets(forBlock(hist), p);
-    const last = raw ? raw.map(s => ({ ...s, weight: show(s.weight, unit) })) : null;
-    const sessions = forBlock(mineOf(hist, p)).map(h => ({ at: h.at, isDeload: h.is_deload, prescription: h.prescription ?? null,
-      sets: [...h.sets].sort((a, b) => a.set_number - b.set_number).map(x => ({ weight: show(x.weight, unit), reps: x.reps, kind: x.set_type ?? null, skipped: x.skipped ?? null })) }));
-    const target = recommend(sessions, { sets: p.sets, repMin: p.repMin, repMax: p.repMax }, profileFor(p));
+export function summarize(plan: PlanExLite[], hist: HistEntry[], unit: Unit = 'lb', profileFor: (p: PlanExLite) => ExerciseProfile = () => buildProfile(null, unit), failed = false): ExSummary[] {
+  const blocks = plan.map((p, i) => ({ id: p.id ?? `plan-${i}`, exercise_name: p.name, exercise_id: p.exerciseId }));
+  const live = liveHistory(blocks, toLiveRows(hist), unit);
+  return plan.map((p, i) => {
+    const id = blocks[i].id;
+    const last = live.prev[id];
+    const rx = { sets: p.sets, repMin: p.repMin, repMax: p.repMax };
+    const target = failed ? historyUnavailable(rx, profileFor(p)) : recommend(live.sessions[id] ?? [], rx, profileFor(p));
     return { name: p.name, sets: p.sets, repMin: p.repMin, repMax: p.repMax, last, lastShown: last ? workingSet(last) : null, target };
   });
 }
 
-/** Short target for a list: "70×9,8,8", "BW×12,12,12", "your call". */
+/** Short target for a list: "70×9,8,8", "BW×12,12,12", "60 assist×9,8", "hold 45,40s", "your call". */
 export function compactTarget(t: Recommendation): string {
   const reps = t.repsBySet ? t.repsBySet.join(',') + (t.measure === 'seconds' ? 's' : '') : '';
   if (t.action === 'review') return 'your call';
   if (t.action === 'harder_variation') return `harder ×${reps}`;
   if (t.weight === null) return `×${reps}`;
-  return t.weight === 0 ? `BW×${reps}` : `${t.weight}×${reps}`;
+  if (t.weight === 0) return t.measure === 'seconds' ? `hold ${reps}` : `BW×${reps}`;
+  return `${t.weight}${t.load === 'assisted' ? ' assist' : ''}×${reps}`;
+}
+
+/** Short "last time" for a list, measured like the target: "205×10", "60 assist×8", "40s", "BW×12". */
+export function compactLast(s: PrevSet, t: Pick<Recommendation, 'measure' | 'load'>): string {
+  const reps = `${s.reps}${t.measure === 'seconds' ? 's' : ''}`;
+  if (s.weight === 0) return t.measure === 'seconds' ? reps : `BW×${reps}`;
+  return `${s.weight}${t.load === 'assisted' ? ' assist' : ''}×${reps}`;
 }
 
 /** Monday 00:00 local of the week containing d. */
