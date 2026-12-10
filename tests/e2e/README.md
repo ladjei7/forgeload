@@ -13,3 +13,14 @@ node tests/e2e/fl01-regressions.cjs               # named-only, effort, swap, of
 ```
 
 The deployed-database check (forgeload-dev) is separate and done through the preview.
+
+## Phase 2 (device data belongs to one account)
+
+`pgmock.cjs` signs in `a@test.dev` / `b@test.dev` (any password) and enforces per-account rows like the real
+database's row-level security. Reset with `POST /__reset?seed=two`.
+
+```
+node tests/e2e/phase2-two-accounts.cjs after   # A signs out with unsynced work, B signs in, then A again
+node tests/e2e/phase2-two-tabs.cjs             # tab 1 switches accounts while tab 2 holds A's unsynced work
+node tests/e2e/phase2-storage-refused.cjs      # a browser that refuses storage
+```

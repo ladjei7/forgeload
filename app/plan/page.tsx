@@ -1,6 +1,7 @@
 'use client';
 import { useEffect, useState } from 'react';
 import { supabase } from '../lib/supabase';
+import { getOwn, getOwnJson, ACCOUNT } from '../lib/deviceStore';
 import Link from 'next/link';
 import ExercisePicker from '../components/ExercisePicker';
 import HowTo from '../components/HowTo';
@@ -114,12 +115,12 @@ export default function PlanPage() {
     let comfort: Comfort = 'unsure';
     try {
       const { data } = await supabase.from('user_training_prefs').select('comfort').maybeSingle();
-      const c = (data?.comfort ?? localStorage.getItem('fl-comfort')) as Comfort | null;
+      const c = (data?.comfort ?? getOwn(ACCOUNT.comfort)) as Comfort | null;
       if (c === 'machines' || c === 'mixed' || c === 'all' || c === 'unsure') comfort = c;
     } catch { /* keep the safe default */ }
     // Newer lifters keep workout A's main lifts in B and C (from their setup answers on this device).
     let exp = 'some';
-    try { exp = (JSON.parse(localStorage.getItem('fl-answers') ?? '{}') as { exp?: string }).exp ?? 'some'; } catch { /* default */ }
+    exp = getOwnJson<{ exp?: string }>(ACCOUNT.answers, {}).exp ?? 'some';
     const res = await createPlanFromTemplate(applyComfort(forExperience(tpl, exp), comfort).tpl, { current: plans.length === 0 });
     setBusy(false);
     if ('error' in res) return setMessage('Error: ' + res.error);

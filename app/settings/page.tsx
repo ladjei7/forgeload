@@ -1,9 +1,9 @@
 'use client';
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
 import { supabase } from '../lib/supabase';
-import { pendingOnDevice } from '../lib/outboxSync';
+import { setOwn, ACCOUNT } from '../lib/deviceStore';
+import { prepareSignOut, finishSignOut } from '../lib/session';
 import { buildExport, setsCsv, download } from '../lib/exportData';
 import type { Comfort } from '../lib/comfort';
 import { AREAS, detectAreas } from '../lib/personalize';
@@ -22,7 +22,6 @@ const card = 'rounded-2xl bg-fl-s1 border border-fl-line p-5';
 const btn = 'h-12 w-full rounded-xl bg-fl-s2 px-4 font-semibold disabled:opacity-60';
 
 export default function SettingsPage() {
-  const router = useRouter();
   const [email, setEmail] = useState('');
   const [busy, setBusy] = useState('');
   const [msg, setMsg] = useState('');
@@ -87,7 +86,7 @@ export default function SettingsPage() {
     if (!u.user) return;
     const { error } = await supabase.from('user_training_prefs').upsert({ user_id: u.user.id, comfort: c, updated_at: new Date().toISOString() });
     if (error) { setComfort(prev); return setErr('Could not save your preference: ' + error.message); }
-    try { localStorage.setItem('fl-comfort', c); } catch { /* optional */ }
+    setOwn(ACCOUNT.comfort, c);
     setPrefMsg('Saved. Your current plan and history are unchanged.');
   }
 
@@ -110,8 +109,7 @@ export default function SettingsPage() {
     setBusy('delete'); setErr('');
     const { error } = await supabase.rpc('delete_my_account');
     if (error) { setBusy(''); return setErr('Could not delete your account: ' + error.message + (error.message.includes('function') ? ' (the database update 005 has not been run yet).' : '')); }
-    await supabase.auth.signOut().catch(() => {});
-    router.replace('/login');
+    await finishSignOut(); // the account is gone; also clears this device's drafts and stops its queue
   }
 
   return (
@@ -121,11 +119,17 @@ export default function SettingsPage() {
       <section className={card}>
         <div className="text-xs uppercase tracking-wide text-fl-tx2">Signed in as</div>
         <div className="mb-3 truncate">{email || 'your account'}</div>
-        <button className={btn} onClick={async () => {
-          const n = pendingOnDevice();
-          if (n > 0 && !confirm(`${n} set${n === 1 ? ' is' : 's are'} saved on this device but not yet synced to your account. They stay on this device and sync when you sign back in here. Sign out anyway?`)) return;
-          await supabase.auth.signOut(); router.replace('/login');
-        }}>Sign out</button>
+        <button className={btn} disabled={busy === 'signout'} onClick={async () => {
+          setBusy('signout'); setErr('');
+          // While still signed in: last sync attempt, and this device stops getting this account's notifications.
+          const c = await prepareSignOut();
+          const warn = [
+            c.pendingSets > 0 && `${c.pendingSets} set${c.pendingSets === 1 ? ' is' : 's are'} saved on this device but not yet synced to your account. ${c.pendingSets === 1 ? 'It stays' : 'They stay'} on this device, only for you, and ${c.pendingSets === 1 ? 'syncs' : 'sync'} when you sign back in here.`,
+            c.notificationsStillOn && 'Notifications for your account could not be turned off on this device (no connection). Turn them off below first, or sign out anyway and turn them off later from another device.',
+          ].filter(Boolean);
+          if (warn.length && !confirm(`${warn.join('\n\n')}\n\nSign out anyway?`)) { setBusy(''); return; }
+          await finishSignOut();
+        }}>{busy === 'signout' ? 'Signing out…' : 'Sign out'}</button>
       </section>
 
       <section className={card}>

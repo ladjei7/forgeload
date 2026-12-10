@@ -1,9 +1,10 @@
 // Pounds or kilograms. Every weight is STORED in pounds (two decimals, so a kg entry round-trips
 // exactly); the app converts only where people read or type a weight. Pure helpers, unit tested.
 
+import { getOwn, setOwn, ACCOUNT } from './deviceStore.ts';
+
 export type Unit = 'lb' | 'kg';
 export const LB_PER_KG = 2.20462262;
-const KEY = 'fl-unit';
 
 /** Shown value in the person's unit. kg is rounded to 0.1 so 60 kg typed shows back as 60. */
 export function show(lb: number, unit: Unit): number {
@@ -25,11 +26,14 @@ export function guessUnit(locale: string | undefined): Unit {
   return /^en-(US|LR)$|^my(-|$)/i.test(locale ?? '') ? 'lb' : 'kg';
 }
 
-/** This device's choice; existing accounts default to pounds (all data so far was entered in pounds). */
+/**
+ * The signed-in account's unit, cached on this device under that account (AuthGate loads it from the account before
+ * any screen can save a weight). Existing accounts default to pounds (all data so far was entered in pounds).
+ */
 export function getUnit(): Unit {
-  try { return localStorage.getItem(KEY) === 'kg' ? 'kg' : 'lb'; } catch { return 'lb'; }
+  return getOwn(ACCOUNT.unit) === 'kg' ? 'kg' : 'lb';
 }
-export function setUnitLocal(u: Unit) { try { localStorage.setItem(KEY, u); } catch { /* optional */ } }
+export function setUnitLocal(u: Unit) { setOwn(ACCOUNT.unit, u); }
 
 /**
  * A target you can actually put on the bar or pick off the rack. Kilograms: nearest 2.5 kg, and when

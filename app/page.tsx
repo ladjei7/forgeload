@@ -11,6 +11,7 @@ import { pickCurrent } from './lib/pickCurrent';
 import { getUnit } from './lib/units';
 import SwapSuggestionCard from './components/SwapSuggestionCard';
 import { readWithOccurrenceColumns } from './lib/schemaCompat';
+import { storedPlanId } from './lib/currentPlan';
 import { summarize, compactTarget, weekDots, todayIndex, estimateMinutes, rotationPosition, type ExSummary, type HistEntry, type PlanExLite } from './lib/homeSummary';
 import { buildProfile, type ExerciseSettings } from './lib/engine';
 import { exerciseKey } from './lib/engine/fromDb';
@@ -59,7 +60,7 @@ export default function HomePage() {
         if (a) h.active = { dayName: a.day_name ?? one(a.workout_days)?.day_name ?? 'Workout' };
 
         if (planList.length) {
-          const stored = lsGet('fl-plan');
+          const stored = storedPlanId();
           const plan = pickCurrent(planList, stored)!;
           h.planName = plan.name;
           const { data: days } = await supabase

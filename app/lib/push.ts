@@ -2,7 +2,11 @@
 // Everything here is best effort: it never blocks or slows down logging a workout.
 import { supabase } from './supabase';
 
+import { getOwn, setOwn, currentOwner, ACCOUNT } from './deviceStore';
+
 const DEVICE_KEY = 'fl-device-id';
+// Which account this browser's subscription is bound to on the server (device-level: there is one subscription per browser).
+const BOUND_KEY = 'fl-push-bound';
 const BEEP_KEY = 'fl-rest-beep';
 
 export function deviceId(): string {
@@ -65,7 +69,11 @@ export async function enableNotifications(): Promise<{ ok: boolean; message?: st
     if (sub && !keyMatches(sub, cfg.publicKey)) { await sub.unsubscribe(); sub = null; }
     sub ??= await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToBytes(cfg.publicKey) });
     const saved = await call<{ ok?: boolean }>('subscribe', { subscription: sub.toJSON(), platform: isIos() ? 'ios' : /Android/i.test(navigator.userAgent) ? 'android' : 'other' });
-    return saved?.ok ? { ok: true } : { ok: false, message: 'Could not save this device. Try again.' };
+    if (!saved?.ok) return { ok: false, message: 'Could not save this device. Try again.' };
+    // This person chose notifications on this device: remember it for them (re-bind after they sign back in), and
+    // which account the browser's subscription now belongs to.
+    setOwn(ACCOUNT.pushEnabled, '1'); markBound(currentOwner());
+    return { ok: true };
   } catch (e) {
     return { ok: false, message: 'Could not turn on notifications: ' + String((e as Error)?.message ?? e).slice(0, 120) };
   }
@@ -82,6 +90,29 @@ function keyMatches(sub: PushSubscription, publicKey: string): boolean {
 export async function disableNotifications(): Promise<void> {
   try { const reg = await navigator.serviceWorker.getRegistration('/'); const sub = await reg?.pushManager.getSubscription(); await sub?.unsubscribe(); } catch { /* ignore */ }
   await call('unsubscribe');
+  setOwn(ACCOUNT.pushEnabled, null); markBound(null);
+}
+
+function markBound(uid: string | null) { try { if (uid) localStorage.setItem(BOUND_KEY, uid); else localStorage.removeItem(BOUND_KEY); } catch { /* ignore */ } }
+function boundTo(): string | null { try { return localStorage.getItem(BOUND_KEY); } catch { return null; } }
+
+/**
+ * Before signing out (still signed in, so the server knows whose device it is): stop this account's notifications
+ * on this device. First the server binding is removed; if that fails (offline), the browser's subscription itself is
+ * cancelled, which stops delivery for everyone. Only if both fail is `ok` false: the caller must then not claim it is off.
+ * Notifications already on their way cannot be recalled.
+ */
+export async function detachForSignOut(): Promise<{ ok: boolean; how: 'not-bound' | 'server' | 'browser' | 'failed' }> {
+  let sub: PushSubscription | null = null;
+  try { const reg = await navigator.serviceWorker?.getRegistration('/'); sub = (await reg?.pushManager.getSubscription()) ?? null; } catch { sub = null; }
+  const mine = boundTo() === currentOwner() && !!currentOwner();
+  if (!sub && !mine) return { ok: true, how: 'not-bound' };
+  const r = await call<{ ok?: boolean }>('unsubscribe');
+  if (r?.ok) { markBound(null); return { ok: true, how: 'server' }; }
+  try {
+    if (sub && await sub.unsubscribe()) { markBound(null); setOwn(ACCOUNT.pushEnabled, null); return { ok: true, how: 'browser' }; }
+  } catch { /* fall through */ }
+  return { ok: false, how: 'failed' };
 }
 
 /** Is this device registered (permission granted and a subscription exists)? */
@@ -169,12 +200,17 @@ export function beep() {
 export async function refreshSubscription(): Promise<void> {
   try {
     if (pushSupport() !== 'ok' || permission() !== 'granted') return;
-    const last = Number(localStorage.getItem('fl-push-refreshed') ?? 0);
-    if (Date.now() - last < 24 * 3600 * 1000) return;
+    const me = currentOwner(); if (!me) return;
+    // Only for someone who turned notifications on, on this device, themselves. Permission granted to the browser by
+    // another account is not consent for this one.
+    if (getOwn(ACCOUNT.pushEnabled) !== '1') return;
+    const rebind = boundTo() !== me; // signed back in: bind now, don't wait for the daily refresh
+    const last = Number(getOwn(ACCOUNT.pushRefreshed) ?? 0);
+    if (!rebind && Date.now() - last < 24 * 3600 * 1000) return;
     const reg = await navigator.serviceWorker.getRegistration('/');
     const sub = await reg?.pushManager.getSubscription();
     if (!sub) return;
     const r = await call<{ ok?: boolean }>('subscribe', { subscription: sub.toJSON(), platform: isIos() ? 'ios' : /Android/i.test(navigator.userAgent) ? 'android' : 'other' });
-    if (r?.ok) localStorage.setItem('fl-push-refreshed', String(Date.now()));
+    if (r?.ok) { setOwn(ACCOUNT.pushRefreshed, String(Date.now())); markBound(me); }
   } catch { /* best effort */ }
 }

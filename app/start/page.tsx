@@ -8,6 +8,7 @@ import { recommendPlan, tailorTemplate, fitToTime, GOAL_NOTE, TIME_NOTE, type Ex
 import { createPlanFromTemplate } from '../lib/applyTemplate';
 import { applyComfort, type Comfort } from '../lib/comfort';
 import { supabase } from '../lib/supabase';
+import { getOwn, getOwnJson, setOwn, ACCOUNT } from '../lib/deviceStore';
 import { pickCurrent, setCurrentPlan, storedPlanId } from '../lib/currentPlan';
 import { applyAreas, applyFocus, inFocus, detectAreas, AREAS, FOCUSES, type Focus } from '../lib/personalize';
 import { getUnit, setUnitLocal, type Unit } from '../lib/units';
@@ -96,15 +97,16 @@ function StartFromParams() {
 
 function StartFlow({ change }: { change: boolean }) {
   const router = useRouter();
-  const KEY = change ? 'fl-change' : 'fl-start';
+  // In-progress answers are filed under the signed-in account (they can include injury notes) and cleared at sign-out.
+  const KEY = change ? ACCOUNT.change : ACCOUNT.start;
   // Answers survive a refresh or a trip away from the page (this browser only), so nobody has to start over.
   // When changing, earlier answers are offered again (except days, which is what they came to change).
   const saved = useState(() => {
     try {
-      const inProgress = JSON.parse(localStorage.getItem(KEY) ?? '{}') as Record<string, unknown>;
+      const inProgress = getOwnJson<Record<string, unknown>>(KEY, {});
       if (!change || Object.keys(inProgress).length) return inProgress;
-      const prior = JSON.parse(localStorage.getItem('fl-answers') ?? '{}') as Record<string, unknown>;
-      return { ...prior, days: 0, step: 0, comfort: prior.comfort ?? localStorage.getItem('fl-comfort') ?? '' };
+      const prior = getOwnJson<Record<string, unknown>>(ACCOUNT.answers, {});
+      return { ...prior, days: 0, step: 0, comfort: prior.comfort ?? getOwn(ACCOUNT.comfort) ?? '' };
     } catch { return {}; }
   })[0];
   const valid = <T,>(v: unknown, opts: Choice<T>[]): T | undefined => opts.find(o => o.id === v)?.id;
@@ -122,7 +124,7 @@ function StartFlow({ change }: { change: boolean }) {
   // Pounds unless the person picks kilograms (here, or later in Settings).
   const [unit, setUnit] = useState<Unit>(() => (saved.unit === 'kg' || saved.unit === 'lb' ? saved.unit : change ? getUnit() : 'lb'));
   const [focusHint, setFocusHint] = useState(false);
-  useEffect(() => { try { localStorage.setItem(KEY, JSON.stringify({ step, days, exp, goal, mins, comfort, focus, injury, unit })); } catch { /* optional */ } }, [KEY, step, days, exp, goal, mins, comfort, focus, injury, unit]);
+  useEffect(() => { setOwn(KEY, JSON.stringify({ step, days, exp, goal, mins, comfort, focus, injury, unit })); }, [KEY, step, days, exp, goal, mins, comfort, focus, injury, unit]);
   const [current, setCurrent] = useState<{ name: string; workouts: number; unfinished: boolean } | null>(null);
   useEffect(() => {
     if (!change) return;
@@ -176,7 +178,7 @@ function StartFlow({ change }: { change: boolean }) {
     if ('error' in res) { setBusy(false); return setError('Could not create the plan: ' + res.error); }
     await setCurrentPlan(res.planId); // best effort beyond this device; the plan exists either way
     setUnitLocal(unit);
-    try { localStorage.setItem('fl-comfort', comfort); localStorage.setItem('fl-answers', JSON.stringify({ exp, goal, mins, comfort, focus, unit })); localStorage.removeItem(KEY); } catch { /* optional */ }
+    setOwn(ACCOUNT.comfort, comfort); setOwn(ACCOUNT.answers, JSON.stringify({ exp, goal, mins, comfort, focus, unit })); setOwn(KEY, null);
     try { // best effort: the plan is already created even if preferences cannot be saved
       if (comfort) await savePrefs({ comfort, session_minutes: mins || null, pain_areas: areas, injury_notes: injury.trim() || null, focus, unit });
     } catch { /* optional */ }
