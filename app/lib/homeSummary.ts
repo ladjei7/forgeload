@@ -37,13 +37,21 @@ export function summarize(plan: PlanExLite[], hist: HistEntry[], unit: Unit = 'l
   });
 }
 
-/** Short target for a list: "70×9,8,8", "BW×12,12,12", "your call". */
+/** Short target for a list: "70×9,8,8", "BW×12,12,12", "60 assist×9,8", "hold 45,40s", "your call". */
 export function compactTarget(t: Recommendation): string {
   const reps = t.repsBySet ? t.repsBySet.join(',') + (t.measure === 'seconds' ? 's' : '') : '';
   if (t.action === 'review') return 'your call';
   if (t.action === 'harder_variation') return `harder ×${reps}`;
   if (t.weight === null) return `×${reps}`;
-  return t.weight === 0 ? `BW×${reps}` : `${t.weight}${t.load === 'assisted' ? ' assist' : ''}×${reps}`;
+  if (t.weight === 0) return t.measure === 'seconds' ? `hold ${reps}` : `BW×${reps}`;
+  return `${t.weight}${t.load === 'assisted' ? ' assist' : ''}×${reps}`;
+}
+
+/** Short "last time" for a list, measured like the target: "205×10", "60 assist×8", "40s", "BW×12". */
+export function compactLast(s: PrevSet, t: Pick<Recommendation, 'measure' | 'load'>): string {
+  const reps = `${s.reps}${t.measure === 'seconds' ? 's' : ''}`;
+  if (s.weight === 0) return t.measure === 'seconds' ? reps : `BW×${reps}`;
+  return `${s.weight}${t.load === 'assisted' ? ' assist' : ''}×${reps}`;
 }
 
 /** Monday 00:00 local of the week containing d. */

@@ -152,7 +152,7 @@ export default function HistoryPage() {
                   const work = workOf(log);
                   const trend = session.is_deload || !work ? null : getTrend(work.value, previousWork(sessionIndex, log));
                   const sorted = [...log.exercise_sets].sort((a, b) => a.set_number - b.set_number || a.id.localeCompare(b.id));
-                  const rx = prescriptionText(log.target_sets, log.target_rep_min, log.target_rep_max);
+                  const rx = prescriptionText(log.target_sets, log.target_rep_min, log.target_rep_max, kind === 'time' || kind === 'loaded_time' ? 'seconds' : 'reps');
                   return (
                     <li key={log.id} className="py-3">
                       <div className="flex items-baseline justify-between gap-3">
