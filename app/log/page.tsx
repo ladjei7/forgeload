@@ -170,10 +170,15 @@ export default function LogPage() {
 
   // ---------- loading ----------
 
+  // Plan/workout reads can come back out of order when the person switches quickly. Only the latest is applied, so the
+  // workout on screen (and the one Start begins) is always the one picked last.
+  const planSeq = useRef(0); const daySeq = useRef(0);
   const loadDayContext = useCallback(async (day: string, activeSession: Session | null) => {
+    const seq = ++daySeq.current;
     const { data: exData } = await supabase
       .from('plan_exercises').select('id, exercise_name, exercise_id, target_sets, rep_min, rep_max')
       .eq('workout_day_id', day).order('sort_order');
+    if (seq !== daySeq.current) return;
     const sw = readSwaps(activeSession?.id);
     const list = ((exData ?? []) as PlanEx[]).map(e => (sw[e.id] ? { ...e, exercise_name: sw[e.id].name, exercise_id: sw[e.id].id } : e));
     setExercises(list);
@@ -182,6 +187,7 @@ export default function LogPage() {
     const metaIds = list.map(e => e.exercise_id).filter(Boolean) as string[];
     if (metaIds.length) {
       const { data: mdata } = await supabase.from('exercises').select('id, tracking_type, load_convention, instructions, muscle_group, equipment, mechanic, is_unilateral').in('id', metaIds);
+      if (seq !== daySeq.current) return;
       const m: Record<string, { tracking: string; load: string; equipment: string | null; mechanic: string | null; unilateral: boolean; howto: HowToInfo }> = {};
       for (const r of (mdata ?? []) as { id: string; tracking_type: string; load_convention: string; instructions: string | null; muscle_group: string | null; equipment: string | null; mechanic: string | null; is_unilateral: boolean | null }[])
         m[r.id] = { tracking: r.tracking_type, load: r.load_convention, equipment: r.equipment, mechanic: r.mechanic, unilateral: !!r.is_unilateral, howto: { instructions: r.instructions, muscle: r.muscle_group, equipment: r.equipment } };
@@ -192,6 +198,7 @@ export default function LogPage() {
     try {
       const keys = list.map(exerciseKey);
       const { data: st, error: stErr } = keys.length ? await supabase.from('exercise_settings').select('exercise_key, weight_step_lb, rest_seconds').in('exercise_key', keys) : { data: [], error: null };
+      if (seq !== daySeq.current) return;
       const out: Record<string, ExerciseSettings> = {};
       if (!stErr) for (const r of (st ?? []) as { exercise_key: string; weight_step_lb: number | null; rest_seconds: number | null }[]) out[r.exercise_key] = { weightStepLb: r.weight_step_lb == null ? null : Number(r.weight_step_lb), restSeconds: r.rest_seconds };
       setExSettings(out);
@@ -213,6 +220,7 @@ export default function LogPage() {
         .or(ids ? `exercise_name.in.(${quoted}),exercise_id.in.(${ids})` : `exercise_name.in.(${quoted})`)
         .not('workout_sessions.completed_at', 'is', null)
         .limit(1000));
+      if (seq !== daySeq.current) return;
       const planById = new Map(list.filter(e => e.exercise_id).map(e => [e.exercise_id as string, e.exercise_name]));
       const planByName = new Map(list.map(e => [e.exercise_name.trim().toLowerCase(), e.exercise_name]));
       // Which plan exercise NAME a past log is history for (same rule as before: library id first, then name).
@@ -268,6 +276,7 @@ export default function LogPage() {
         .eq('workout_session_id', activeSession.id));
       serverLogs = (logs ?? []) as SavedLogRow[];
       await ensureInit();
+      if (seq !== daySeq.current) return;
       ov = overlay(getState().ops, activeSession.id);
       // Logs created on this device but not on the server yet take part in matching too.
       const pendingLogs = ov.logs.filter(l => !serverLogs.some(x => x.id === l.id));
@@ -323,8 +332,11 @@ export default function LogPage() {
   }, []);
 
   const loadPlanDays = useCallback(async (pid: string, preferDay?: string) => {
+    const seq = ++planSeq.current; ++daySeq.current;
+    const stale = () => seq !== planSeq.current;
     const { data: dData } = await supabase
       .from('workout_days').select('id, day_name, sort_order').eq('plan_id', pid).order('sort_order');
+    if (stale()) return;
     const list = (dData ?? []) as Day[];
     setDays(list);
     let last: string | null = null;
@@ -336,6 +348,7 @@ export default function LogPage() {
       // Only workouts with at least one logged set count (old empty sessions are ignored).
       last = (done?.[0] as { workout_day_id: string } | undefined)?.workout_day_id ?? null;
     }
+    if (stale()) return;
     // Days with no exercises can't be started, so rotation skips them.
     let withExercises = new Set<string>();
     if (list.length) {
@@ -343,6 +356,7 @@ export default function LogPage() {
         .from('plan_exercises').select('workout_day_id').in('workout_day_id', list.map(d => d.id));
       withExercises = new Set((exDays ?? []).map(r => (r as { workout_day_id: string }).workout_day_id));
     }
+    if (stale()) return;
     setEmptyDays(list.filter(d => !withExercises.has(d.id)).map(d => d.id));
     let suggested = nextDayId(list, last, id => withExercises.has(id)) ?? '';
     // Weekly schedule (if on): the same pick Home shows, e.g. today's planned workout.
@@ -351,6 +365,7 @@ export default function LogPage() {
       const pick = chooseNext({ ...st, today: localDate(new Date()), rotationNext: suggested || null });
       if (pick.dayId && withExercises.has(pick.dayId)) suggested = pick.dayId;
     } catch { /* the rotation still works without the schedule */ }
+    if (stale()) return;
     setSuggestedDayId(suggested);
     const chosen = preferDay ?? suggested;
     setDayId(chosen);

@@ -9,7 +9,7 @@ import { createPlanFromTemplate } from '../lib/applyTemplate';
 import { applyComfort, type Comfort } from '../lib/comfort';
 import { supabase } from '../lib/supabase';
 import { getOwn, getOwnJson, setOwn, ACCOUNT } from '../lib/deviceStore';
-import { pickCurrent, setCurrentPlan, storedPlanId } from '../lib/currentPlan';
+import { pickCurrent, storedPlanId } from '../lib/currentPlan';
 import { applyAreas, applyFocus, inFocus, detectAreas, AREAS, FOCUSES, type Focus } from '../lib/personalize';
 import { getUnit, setUnitLocal, type Unit } from '../lib/units';
 import { savePrefs } from '../lib/prefs';
@@ -124,7 +124,12 @@ function StartFlow({ change }: { change: boolean }) {
   // Pounds unless the person picks kilograms (here, or later in Settings).
   const [unit, setUnit] = useState<Unit>(() => (saved.unit === 'kg' || saved.unit === 'lb' ? saved.unit : change ? getUnit() : 'lb'));
   const [focusHint, setFocusHint] = useState(false);
-  useEffect(() => { setOwn(KEY, JSON.stringify({ step, days, exp, goal, mins, comfort, focus, injury, unit })); }, [KEY, step, days, exp, goal, mins, comfort, focus, injury, unit]);
+  // The request that creates the plan: kept with the answers, so a retry (even after a reload) can't make a second plan.
+  const [req, setReq] = useState<{ sig: string; id: string } | null>(() => {
+    const r = saved.req as { sig?: unknown; id?: unknown } | undefined;
+    return r && typeof r.sig === 'string' && typeof r.id === 'string' ? { sig: r.sig, id: r.id } : null;
+  });
+  useEffect(() => { setOwn(KEY, JSON.stringify({ step, days, exp, goal, mins, comfort, focus, injury, unit, req })); }, [KEY, step, days, exp, goal, mins, comfort, focus, injury, unit, req]);
   const [current, setCurrent] = useState<{ name: string; workouts: number; unfinished: boolean } | null>(null);
   useEffect(() => {
     if (!change) return;
@@ -174,9 +179,12 @@ function StartFlow({ change }: { change: boolean }) {
   async function create() {
     if (!tpl || busy) return;
     setBusy(true); setError('');
-    const res = await createPlanFromTemplate(tpl);
+    // Same answers as a failed attempt: same request. Changed answers: a new one.
+    const sig = JSON.stringify(tpl);
+    const r = req?.sig === sig ? req : { sig, id: crypto.randomUUID() };
+    if (r !== req) setReq(r);
+    const res = await createPlanFromTemplate(tpl, { requestId: r.id, current: true }); // whole plan, made current, or nothing
     if ('error' in res) { setBusy(false); return setError('Could not create the plan: ' + res.error); }
-    await setCurrentPlan(res.planId); // best effort beyond this device; the plan exists either way
     setUnitLocal(unit);
     setOwn(ACCOUNT.comfort, comfort); setOwn(ACCOUNT.answers, JSON.stringify({ exp, goal, mins, comfort, focus, unit })); setOwn(KEY, null);
     try { // best effort: the plan is already created even if preferences cannot be saved

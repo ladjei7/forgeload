@@ -12,6 +12,15 @@ const pushCalls = [];
 const user = { id: UID, aud: 'authenticated', role: 'authenticated', email: 't@example.com', app_metadata: {}, user_metadata: {}, created_at: '2026-01-01T00:00:00Z' };
 let db;
 let failWrites = false;
+// One-shot hooks for Phase 3: delay or fail the next N matching requests.
+let delays = []; // { table, method, ms, times }
+let fails = []; // { table, method, times }
+const hook = (list, table, method) => {
+  const x = list.find(d => d.times > 0 && d.table === table && (!d.method || d.method === method)); if (!x) return null;
+  if (x.skip > 0) { x.skip--; return null; } // let the first N matches through untouched
+  x.times--; return x;
+};
+const rpcCalls = [];
 const now = () => new Date().toISOString();
 
 function seed(name) {
@@ -50,6 +59,9 @@ function seedTwo() {
     db.workout_days.push({ id: 'd-' + uid, plan_id: 'p-' + uid, day_name: 'Day ' + uid, sort_order: 0, user_id: uid });
     ['Leg Press', 'Machine Chest Press'].forEach((n, i) => db.plan_exercises.push({ id: `pe-${uid}-${i}`, workout_day_id: 'd-' + uid, exercise_name: n, exercise_id: null, target_sets: 2, rep_min: 8, rep_max: 12, sort_order: i, user_id: uid }));
   }
+  // uA keeps swapping Leg Press for Hack Squat: Home suggests making it the default (Phase 3 undo check).
+  for (let i = 0; i < 3; i++) db.user_events.push({ id: 'ev' + i, user_id: 'uA', kind: 'swap', created_at: new Date(Date.now() - (i + 1) * 86400000).toISOString(),
+    payload: { from: { id: null, name: 'Leg Press' }, to: { id: 'ex-hack', name: 'Hack Squat' }, scope: 'today' } });
 }
 
 const CHILD = { // parent table -> embed name -> [child table, fk]
@@ -126,9 +138,12 @@ http.createServer((req, res) => {
     const u = new URL(req.url, 'http://x');
     const send = (code, obj, extra = {}) => { res.writeHead(code, { ...h, ...extra }); res.end(obj === undefined ? '' : JSON.stringify(obj)); };
     if (u.pathname === '/__dump') return send(200, db);
+    if (u.pathname === '/__delay') { delays.push({ table: u.searchParams.get('table'), method: u.searchParams.get('method'), ms: +(u.searchParams.get('ms') || 1500), times: +(u.searchParams.get('times') || 1), skip: +(u.searchParams.get('skip') || 0) }); return send(200, delays); }
+    if (u.pathname === '/__failnext') { fails.push({ table: u.searchParams.get('table'), method: u.searchParams.get('method'), times: +(u.searchParams.get('times') || 1), skip: +(u.searchParams.get('skip') || 0), after: u.searchParams.get('after') === '1' }); return send(200, fails); }
+    if (u.pathname === '/__rpc') return send(200, rpcCalls);
     if (u.pathname === '/__fail') { failWrites = u.searchParams.get('on') === '1'; return send(200, { failWrites }); }
     if (failWrites && u.pathname.startsWith('/rest/v1/') && ['POST', 'PATCH', 'DELETE'].includes(req.method) && !u.pathname.includes('/rpc/')) return send(503, { message: 'Service Unavailable' });
-    if (u.pathname === '/__reset') { const sd = u.searchParams.get('seed') || 'fl01'; if (sd === 'two') seedTwo(); else seed(sd); pushCalls.length = 0; return send(200, { ok: true }); }
+    if (u.pathname === '/__reset') { const sd = u.searchParams.get('seed') || 'fl01'; if (sd === 'two') seedTwo(); else seed(sd); pushCalls.length = 0; delays = []; fails = []; rpcCalls.length = 0; return send(200, { ok: true }); }
     UID = uidFrom(req.headers.authorization) || 'anon';
     if (u.pathname === '/__push') return send(200, pushCalls);
     if (u.pathname.startsWith('/auth/v1/token')) {
@@ -142,6 +157,61 @@ http.createServer((req, res) => {
     if (u.pathname.startsWith('/auth/v1')) return send(200, {});
     if (u.pathname.startsWith('/functions/v1/push')) { const b = JSON.parse(body || '{}'); pushCalls.push({ uid: UID, action: b.action, deviceId: b.deviceId }); return send(200, b.action === 'config' ? { publicKey: 'x' } : { ok: true }); }
     if (u.pathname.startsWith('/functions/v1')) return send(200, {});
+    { const tm = u.pathname.match(/^\/rest\/v1\/(?:rpc\/)?([a-z_]+)/); if (tm) {
+      const d = hook(delays, tm[1], req.method);
+      const f = hook(fails, tm[1], req.method);
+      const go = () => handle(req, res, u, body, send, f);
+      if (d) return void setTimeout(go, d.ms);
+      return go();
+    } }
+    return handle(req, res, u, body, send, null);
+  });
+}).listen(54321, () => console.log('pgmock up'));
+
+// Plan RPCs (migration 024). NO_PLAN_RPC=1: behave like a database without them.
+function rpc(name, a, send) {
+  if (!['create_plan', 'set_current_plan'].includes(name)) return false;
+  rpcCalls.push({ uid: UID, name, a, outcome: send.lost ? 'saved, answer lost' : 'answered' });
+  if (process.env.NO_PLAN_RPC) { send(404, { code: 'PGRST202', message: `Could not find the function public.${name} in the schema cache`, details: null, hint: null }); return true; }
+  const bad = msg => { send(400, { code: '22023', message: msg, details: null, hint: null }); return true; };
+  if (name === 'set_current_plan') {
+    if (!db.workout_plans.some(p => p.id === a.p_plan_id && p.user_id === UID)) return bad('plan not found');
+    db.workout_plans.filter(p => p.user_id === UID).forEach(p => { p.is_active = p.id === a.p_plan_id; });
+    send(200, a.p_plan_id); return true;
+  }
+  const name_ = String(a.p_name ?? '').trim();
+  if (!a.p_request_id) return bad('request id required');
+  if (!name_ || name_.length > 80) return bad('plan name must be 1-80 characters');
+  const days = Array.isArray(a.p_days) ? a.p_days : [];
+  if (days.length > 14) return bad('at most 14 workouts');
+  for (const d of days) {
+    if (!String(d.name ?? '').trim()) return bad('workout name required');
+    for (const e of d.exercises ?? []) {
+      if (!String(e.name ?? '').trim()) return bad('exercise name required');
+      if (!(e.sets >= 1 && e.sets <= 20 && e.rep_min >= 1 && e.rep_max >= e.rep_min && e.rep_max <= 600)) return bad('invalid prescription');
+    }
+  }
+  const prior = db.workout_plans.find(p => p.user_id === UID && p.client_request_id === a.p_request_id);
+  if (prior) { send(200, { plan_id: prior.id, created: false }); return true; }
+  const plan = { id: randomUUID(), name: name_, is_active: !!a.p_current, created_at: now(), user_id: UID, client_request_id: a.p_request_id };
+  if (a.p_current) db.workout_plans.filter(p => p.user_id === UID).forEach(p => { p.is_active = false; });
+  db.workout_plans.push(plan);
+  days.forEach((d, i) => {
+    const day = { id: randomUUID(), plan_id: plan.id, day_name: String(d.name).trim(), sort_order: i, user_id: UID }; db.workout_days.push(day);
+    (d.exercises ?? []).forEach((e, j) => db.plan_exercises.push({ id: randomUUID(), workout_day_id: day.id, exercise_name: String(e.name).trim(), exercise_id: e.exercise_id ?? null, target_sets: e.sets, rep_min: e.rep_min, rep_max: e.rep_max, sort_order: j, user_id: UID }));
+  });
+  send(200, { plan_id: plan.id, created: true }); return true;
+}
+
+function handle(req, res, u, body, send, fail) {
+    const h = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*', 'Access-Control-Allow-Methods': '*', 'Access-Control-Expose-Headers': '*', 'Content-Type': 'application/json' };
+    // fail.after: the write happens, then the response is lost (a dropped connection after commit).
+    if (fail && !fail.after) {
+      if (/\/rpc\/(create_plan|set_current_plan)$/.test(u.pathname)) rpcCalls.push({ uid: UID, name: u.pathname.split('/').pop(), a: JSON.parse(body || '{}'), outcome: 'failed before saving' });
+      return send(503, { message: 'Service Unavailable (injected)' });
+    }
+    if (fail && fail.after) { send = () => { res.destroy(); }; send.lost = true; }
+    if (u.pathname.startsWith('/rest/v1/rpc/') && rpc(u.pathname.split('/').pop(), JSON.parse(body || '{}'), send)) return;
     if (u.pathname.endsWith('/rpc/search_exercises')) return send(200, [{ id: 'ex-seated', name: 'Seated Cable Row', muscle_group: 'Back', equipment: 'Cable', is_custom: false, favorite: false }]);
     if (u.pathname.startsWith('/rest/v1/rpc/')) return send(200, u.pathname.endsWith('my_tier') ? 'free' : []);
     const m = u.pathname.match(/^\/rest\/v1\/([a-z_]+)/); if (!m) return send(404, {});
@@ -201,5 +271,4 @@ http.createServer((req, res) => {
       }
       return send(405, {});
     } catch (e) { return send(500, { message: String(e) }); }
-  });
-}).listen(54321, () => console.log('pgmock up'));
+}

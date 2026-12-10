@@ -24,3 +24,19 @@ node tests/e2e/phase2-two-accounts.cjs after   # A signs out with unsynced work,
 node tests/e2e/phase2-two-tabs.cjs             # tab 1 switches accounts while tab 2 holds A's unsynced work
 node tests/e2e/phase2-storage-refused.cjs      # a browser that refuses storage
 ```
+
+## Phase 3 (plan writes land in the plan on screen; whole plan or nothing)
+
+`pgmock.cjs` adds one-shot hooks: `POST /__delay?table=T&method=M&ms=N&times=K&skip=S` holds matching requests,
+`POST /__failnext?table=T&method=M&times=K[&after=1]` fails them (`after=1`: the write happens, then the answer is
+lost), `GET /__rpc` lists `create_plan` / `set_current_plan` calls. `NO_PLAN_RPC=1` behaves like a database without
+migration 024 (the app falls back to separate writes).
+
+```
+node tests/e2e/phase3-plans.cjs   # FL-02: new plan + immediate workout; late answers after switching. FL-06: failed and lost saves, retry
+node tests/e2e/phase3-more.cjs    # invalid prescriptions, two tabs switching current plan, failed Undo, onboarding retry/reload, Train picker
+APP=http://localhost:3101 ...     # the same against another build (e.g. main) for before/after
+```
+
+Migration 024 itself is checked against real Postgres (PGlite) with the production table shapes and policies:
+`tests/db/migration024.mjs` (install `@electric-sql/pglite` in a scratch folder; see the file header).

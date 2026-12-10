@@ -1,5 +1,5 @@
 'use client';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { supabase } from '../lib/supabase';
 import { getOwn, getOwnJson, ACCOUNT } from '../lib/deviceStore';
 import Link from 'next/link';
@@ -11,6 +11,8 @@ import { pickCurrent, setCurrentPlan, storedPlanId } from '../lib/currentPlan';
 import { logEvent } from '../lib/events';
 import { TEMPLATES, forExperience } from '../lib/templates';
 import { createPlanFromTemplate } from '../lib/applyTemplate';
+import { createPlan as createPlanRpc } from '../lib/planWrites';
+import { latestOnly, parsePrescription, requestIds } from '../lib/planRules';
 import { applyComfort, type Comfort } from '../lib/comfort';
 import { ui, Icon, Notice } from '../components/ui';
 
@@ -25,8 +27,10 @@ export default function PlanPage() {
   const [planId, setPlanId] = useState('');
   const [currentId, setCurrentId] = useState('');
   const [days, setDays] = useState<Day[]>([]);
+  const [daysFor, setDaysFor] = useState(''); // the plan `days` belongs to; until it matches planId, workouts are loading
   const [dayId, setDayId] = useState('');
   const [exercises, setExercises] = useState<PlanEx[]>([]);
+  const [exFor, setExFor] = useState(''); // the workout `exercises` belongs to
   const [planName, setPlanName] = useState('');
   const [dayName, setDayName] = useState('');
   const [exerciseName, setExerciseName] = useState('');
@@ -38,10 +42,12 @@ export default function PlanPage() {
   const [renaming, setRenaming] = useState<{ kind: 'plan' | 'day'; value: string } | null>(null);
   const [msg, setMsg] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
   // Problems ("Error: ...", missing or wrong input) show in red; everything else is a confirmation.
-  const setMessage = (text: string) => setMsg(text ? { kind: /^Error|^Fill in|^Check the|^Pick an|same exercise|could not be saved/.test(text) ? 'error' : 'ok', text: text.replace(/^Error: /, 'Something went wrong: ') } : null);
+  const setMessage = (text: string) => setMsg(text ? { kind: /^Error|^Fill in|^Check the|^Pick an|same exercise|could not be saved|^Could not/.test(text) ? 'error' : 'ok', text: text.replace(/^Error: /, 'Something went wrong: ') } : null);
   useEffect(() => { if (msg?.kind !== 'ok') return; const t = setTimeout(() => setMsg(null), 6000); return () => clearTimeout(t); }, [msg]);
   const [tplId, setTplId] = useState(TEMPLATES[0].id);
-  const [busy, setBusy] = useState(false);
+  // A plan-level write in flight (new plan, template, new workout, removal, current plan). While it runs, the plan
+  // can't be switched and nothing under it can be edited, so every write lands in the plan it was started from.
+  const [pending, setPending] = useState('');
   const [editId, setEditId] = useState('');
   const [reorderDay, setReorderDay] = useState(''); // the workout whose exercises are being reordered
   const [editSets, setEditSets] = useState('');
@@ -50,45 +56,95 @@ export default function PlanPage() {
   const [repFor, setRepFor] = useState(''); // plan exercise being replaced
   const [repName, setRepName] = useState('');
   const [repId, setRepId] = useState('');
-  const [undo, setUndo] = useState<{ rowId: string; name: string; id: string | null; label: string } | null>(null);
+  const [undo, setUndo] = useState<{ rowId: string; dayId: string; name: string; id: string | null; label: string } | null>(null);
 
-  useEffect(() => { loadPlans(); }, []);
-  // With no plan or no workout selected, those sections are hidden, so nothing needs resetting here.
-  // eslint-disable-next-line react-hooks/exhaustive-deps -- the loaders only call state setters
-  useEffect(() => { if (planId) void loadDays(planId); }, [planId]);
-  useEffect(() => { if (dayId) void loadExercises(dayId); }, [dayId]);
+  // What is on screen right now, for checks after an await (state in a closure may be stale).
+  const planRef = useRef(''); const dayRef = useRef(''); const exForRef = useRef('');
+  // Only the latest read for the plan/workout still selected is applied; late answers are dropped.
+  const plansGuard = useRef(latestOnly()); const daysGuard = useRef(latestOnly()); const exGuard = useRef(latestOnly());
+  // One request id per intended plan creation, reused by a retry (see planRules.requestIds).
+  const requests = useRef(requestIds(() => crypto.randomUUID()));
 
-  async function loadPlans() {
-  const { data } = await supabase.from('workout_plans').select('id, name, is_active').order('created_at');
-  if (!data) return;
-  setPlans(data);
-  const cur = pickCurrent(data as Plan[], storedPlanId())?.id ?? '';
-  setCurrentId(cur);
-  setPlanId(prev => (data.find(p => p.id === prev) ? prev : cur));
-}
-  async function loadDays(id: string) {
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- runs once; the loader only calls setters and guards
+  useEffect(() => { void loadPlans(); }, []);
+
+  function selectDay(id: string) {
+    dayRef.current = id; setDayId(id);
+    exGuard.current.cancel(); exForRef.current = ''; setExFor(''); setExercises([]);
+    setEditId(''); setRepFor(''); setReorderDay(''); setRenaming(r => (r?.kind === 'day' ? null : r));
+    if (id) void loadExercises(id);
+  }
+  function selectPlan(id: string, preferDay?: string) {
+    planRef.current = id; setPlanId(id);
+    daysGuard.current.cancel(); setDays([]); setDaysFor(''); setRenaming(null);
+    selectDay('');
+    if (id) void loadDays(id, preferDay);
+  }
+  async function loadPlans(prefer?: string) {
+    const t = plansGuard.current.begin();
+    const { data } = await supabase.from('workout_plans').select('id, name, is_active').order('created_at');
+    if (!data || !plansGuard.current.current(t)) return;
+    setPlans(data);
+    const cur = pickCurrent(data as Plan[], storedPlanId())?.id ?? '';
+    setCurrentId(cur);
+    const keep = prefer ?? planRef.current;
+    const next = data.some(p => p.id === keep) ? keep : cur;
+    if (next !== planRef.current) selectPlan(next);
+  }
+  async function loadDays(id: string, preferDay?: string) {
+    const t = daysGuard.current.begin();
     const { data } = await supabase.from('workout_days').select('id, day_name, sort_order').eq('plan_id', id).order('sort_order');
-    if (data) { setDays(data); if (!data.find(d => d.id === dayId)) setDayId(data[0]?.id ?? ''); }
+    if (!data || !daysGuard.current.current(t) || planRef.current !== id) return;
+    setDays(data); setDaysFor(id);
+    const want = preferDay ?? dayRef.current;
+    const next = data.some(d => d.id === want) ? want : data[0]?.id ?? '';
+    if (next !== dayRef.current || exForRef.current !== next) selectDay(next);
   }
   async function loadExercises(id: string) {
+    const t = exGuard.current.begin();
     const { data } = await supabase.from('plan_exercises').select('id, exercise_name, exercise_id, target_sets, rep_min, rep_max').eq('workout_day_id', id).order('sort_order');
-    if (data) setExercises(data);
+    if (!data || !exGuard.current.current(t) || dayRef.current !== id) return;
+    setExercises(data); exForRef.current = id; setExFor(id);
+  }
+  const nameOf = (pid: string) => plans.find(p => p.id === pid)?.name ?? 'your plan';
+  /** Shows a newly made plan at once (before the list reloads) and selects it. */
+  function showNewPlan(id: string, name: string, active: boolean) {
+    setPlans(ps => (ps.some(p => p.id === id) ? ps : [...ps, { id, name, is_active: active }]));
+    selectPlan(id);
+    void loadPlans(id);
   }
 
   async function createPlan() {
-    if (!planName.trim()) return;
-    const { data, error } = await supabase.from('workout_plans').insert([{ name: planName.trim(), is_active: plans.length === 0 }]).select().single();
-    if (error) return setMessage('Error: ' + error.message);
-    setPlanName(''); await loadPlans(); setPlanId(data.id); setMessage(plans.length === 0 ? 'Plan created: ' + data.name : `Plan created: ${data.name}. Your current plan is unchanged until you tap "Make this my current plan".`);
+    const name = planName.trim();
+    if (!name || pending) return;
+    const first = plans.length === 0;
+    const sig = 'scratch:' + name;
+    setPending('plan');
+    const res = await createPlanRpc({ requestId: requests.current.for(sig), name, current: first, days: [] });
+    setPending('');
+    if ('error' in res) return setMessage('Error: ' + res.error); // a retry reuses the same request
+    requests.current.done(sig);
+    setPlanName(''); showNewPlan(res.planId, name, first);
+    setMessage(first ? 'Plan created: ' + name : `Plan created: ${name}. Your current plan is unchanged until you tap "Make this my current plan".`);
   }
   async function addDay() {
-    if (!dayName.trim() || !planId) return;
-    const { data, error } = await supabase.from('workout_days').insert([{ plan_id: planId, day_name: dayName.trim(), sort_order: days.length }]).select().single();
+    const pid = planId, name = dayName.trim();
+    if (!name || !pid || daysFor !== pid || pending) return;
+    setPending('day');
+    const { data, error } = await supabase.from('workout_days').insert([{ plan_id: pid, day_name: name, sort_order: days.length }]).select().single();
+    setPending('');
     if (error) return setMessage('Error: ' + error.message);
-    setDayName(''); await loadDays(planId); setDayId(data.id); setMessage('Day added: ' + data.day_name);
+    setDayName('');
+    if (planRef.current === pid) await loadDays(pid, data.id);
+    setMessage(`Added ${data.day_name} to ${nameOf(pid)}`);
   }
   async function addExercise() {
-    if (!exerciseName.trim() || !dayId || !sets || !repMin || !repMax) return setMessage('Fill in the exercise, sets, min reps, and max reps.');
+    const did = dayId;
+    if (!did || exFor !== did || pending) return;
+    if (!exerciseName.trim()) return setMessage('Fill in the exercise, sets, min reps, and max reps.');
+    const rx = parsePrescription(sets, repMin, repMax);
+    if (rx.problem) return setMessage(rx.problem);
+    setPending('exercise');
     // If the name was typed (or edited) without tapping a result, link it when it exactly matches
     // one exercise the user can see. Never guess: no exact match means no link.
     let linkId = exerciseId;
@@ -99,17 +155,19 @@ export default function PlanPage() {
       if (exact.length === 1) linkId = exact[0].id;
     }
     const { error } = await supabase.from('plan_exercises').insert([{
-      workout_day_id: dayId, exercise_name: exerciseName.trim(), exercise_id: linkId || null,
-      target_sets: parseInt(sets), rep_min: parseInt(repMin), rep_max: parseInt(repMax), sort_order: exercises.length,
+      workout_day_id: did, exercise_name: exerciseName.trim(), exercise_id: linkId || null,
+      target_sets: rx.sets, rep_min: rx.repMin, rep_max: rx.repMax, sort_order: exercises.length,
     }]);
+    setPending('');
     if (error) return setMessage('Error: ' + error.message);
     if (linkId) supabase.rpc('touch_exercise', { ex: linkId }).then(() => {}, () => {}); // recents; failure is harmless
-    setMessage('Added: ' + exerciseName); setExerciseName(''); setExerciseId(''); await loadExercises(dayId);
+    setMessage('Added: ' + exerciseName.trim()); setExerciseName(''); setExerciseId('');
+    if (dayRef.current === did) await loadExercises(did);
   }
   async function applyTemplate() {
     const tpl = TEMPLATES.find(t => t.id === tplId);
-    if (!tpl || busy) return;
-    setBusy(true);
+    if (!tpl || pending) return;
+    setPending('template');
     // Same rule as onboarding: start with the versions of each lift the person is comfortable with.
     // No saved answer means "not sure": machines and dumbbells, barbells only when chosen.
     let comfort: Comfort = 'unsure';
@@ -119,33 +177,42 @@ export default function PlanPage() {
       if (c === 'machines' || c === 'mixed' || c === 'all' || c === 'unsure') comfort = c;
     } catch { /* keep the safe default */ }
     // Newer lifters keep workout A's main lifts in B and C (from their setup answers on this device).
-    let exp = 'some';
-    exp = getOwnJson<{ exp?: string }>(ACCOUNT.answers, {}).exp ?? 'some';
-    const res = await createPlanFromTemplate(applyComfort(forExperience(tpl, exp), comfort).tpl, { current: plans.length === 0 });
-    setBusy(false);
-    if ('error' in res) return setMessage('Error: ' + res.error);
-    await loadPlans(); setPlanId(res.planId);
-    setMessage(tpl.name + ' added' + (comfort === 'all' ? '' : ', using exercises that match your comfort setting') + '. Rename days or swap exercises below to make it yours.' + (plans.length ? ' Your current plan is unchanged until you tap "Make this my current plan".' : ''));
+    const exp = getOwnJson<{ exp?: string }>(ACCOUNT.answers, {}).exp ?? 'some';
+    const made = applyComfort(forExperience(tpl, exp), comfort).tpl;
+    const first = plans.length === 0;
+    const sig = 'template:' + JSON.stringify(made);
+    const res = await createPlanFromTemplate(made, { requestId: requests.current.for(sig), current: first });
+    setPending('');
+    if ('error' in res) return setMessage('Error: ' + res.error); // a retry reuses the same request: no second copy
+    requests.current.done(sig);
+    showNewPlan(res.planId, made.name, first);
+    setMessage(tpl.name + ' added' + (comfort === 'all' ? '' : ', using exercises that match your comfort setting') + '. Rename days or swap exercises below to make it yours.' + (!first ? ' Your current plan is unchanged until you tap "Make this my current plan".' : ''));
   }
   async function makeCurrent() {
-    const ok = await setCurrentPlan(planId);
-    setCurrentId(planId);
-    setMessage(ok ? `${plans.find(p => p.id === planId)?.name} is now your current plan. Your history is unchanged.` : 'Switched on this device, but it could not be saved to your account. Check your connection and try again.');
+    const pid = planId;
+    if (!pid || pending) return;
+    setPending('current');
+    const ok = await setCurrentPlan(pid);
+    setPending('');
+    setCurrentId(pid); // this device follows it either way
+    setMessage(ok ? `${nameOf(pid)} is now your current plan. Your history is unchanged.` : 'Switched on this device, but it could not be saved to your account. Check your connection and try again.');
+    void loadPlans();
   }
   async function saveRename() {
-    if (!renaming) return;
+    if (!renaming || pending) return;
     const name = renaming.value.trim();
     if (!name) return setMessage('Enter a name.');
+    const pid = planId, did = dayId;
     if (renaming.kind === 'plan') {
-      if (name !== plans.find(p => p.id === planId)?.name) {
-        const { error } = await supabase.from('workout_plans').update({ name }).eq('id', planId);
+      if (name !== plans.find(p => p.id === pid)?.name) {
+        const { error } = await supabase.from('workout_plans').update({ name }).eq('id', pid);
         if (error) return setMessage('Error: ' + error.message);
         await loadPlans();
       }
-    } else if (name !== days.find(d => d.id === dayId)?.day_name) {
-      const { error } = await supabase.from('workout_days').update({ day_name: name }).eq('id', dayId);
+    } else if (name !== days.find(d => d.id === did)?.day_name) {
+      const { error } = await supabase.from('workout_days').update({ day_name: name }).eq('id', did);
       if (error) return setMessage('Error: ' + error.message);
-      await loadDays(planId);
+      if (planRef.current === pid) await loadDays(pid);
     }
     setRenaming(null);
   }
@@ -163,54 +230,78 @@ export default function PlanPage() {
     setEditId(ex.id); setEditSets(String(ex.target_sets)); setEditMin(String(ex.rep_min)); setEditMax(String(ex.rep_max));
   }
   async function saveEdit() {
-    const s = parseInt(editSets), mn = parseInt(editMin), mx = parseInt(editMax);
-    if (!s || !mn || !mx || mn > mx) return setMessage('Check the numbers: min reps must be at most max reps.');
-    const { error } = await supabase.from('plan_exercises').update({ target_sets: s, rep_min: mn, rep_max: mx }).eq('id', editId);
+    const rx = parsePrescription(editSets, editMin, editMax);
+    if (rx.problem) return setMessage(rx.problem);
+    const did = dayId, row = editId;
+    const { error } = await supabase.from('plan_exercises').update({ target_sets: rx.sets, rep_min: rx.repMin, rep_max: rx.repMax }).eq('id', row);
     if (error) return setMessage('Error: ' + error.message);
-    setEditId(''); await loadExercises(dayId);
+    if (dayRef.current === did) { setEditId(''); await loadExercises(did); }
   }
   // Replace keeps the row's sets and reps. Past workouts keep the exercise they were logged with, so history is never rewritten.
   async function replaceExercise(ex: PlanEx) {
     if (!repId) return setMessage('Pick an exercise from the list to replace it with.');
     if (repId === ex.exercise_id) return setMessage('That is the same exercise.');
-    const { error } = await supabase.from('plan_exercises').update({ exercise_name: repName.trim(), exercise_id: repId }).eq('id', ex.id);
+    const did = dayId, to = repName.trim();
+    const { data, error } = await supabase.from('plan_exercises').update({ exercise_name: to, exercise_id: repId }).eq('id', ex.id).select('id');
     if (error) return setMessage('Error: ' + error.message);
-    logEvent('swap', { from: { id: ex.exercise_id, name: ex.exercise_name }, to: { id: repId, name: repName.trim() }, scope: 'plan' });
-    setUndo({ rowId: ex.id, name: ex.exercise_name, id: ex.exercise_id, label: `Replaced ${ex.exercise_name} with ${repName.trim()}. Your past sets stay in your history.` });
-    setRepFor(''); setRepName(''); setRepId(''); setEditId(''); setMessage(''); await loadExercises(dayId);
+    if (!data?.length) return setMessage('Could not replace it: this exercise is no longer in the workout.');
+    logEvent('swap', { from: { id: ex.exercise_id, name: ex.exercise_name }, to: { id: repId, name: to }, scope: 'plan' });
+    setUndo({ rowId: ex.id, dayId: did, name: ex.exercise_name, id: ex.exercise_id, label: `Replaced ${ex.exercise_name} with ${to}. Your past sets stay in your history.` });
+    setRepFor(''); setRepName(''); setRepId(''); setEditId(''); setMessage('');
+    if (dayRef.current === did) await loadExercises(did);
   }
   async function undoReplace() {
     if (!undo) return;
-    const { error } = await supabase.from('plan_exercises').update({ exercise_name: undo.name, exercise_id: undo.id }).eq('id', undo.rowId);
-    if (error) return setMessage('Error: ' + error.message);
-    setUndo(null); await loadExercises(dayId);
+    const u = undo;
+    const { data, error } = await supabase.from('plan_exercises').update({ exercise_name: u.name, exercise_id: u.id }).eq('id', u.rowId).select('id');
+    if (error) return setMessage('Error: ' + error.message + ' The replacement is still in place; try Undo again.');
+    setUndo(null);
+    if (!data?.length) return setMessage('Could not undo: that exercise is no longer in the workout.');
+    if (dayRef.current === u.dayId) await loadExercises(u.dayId);
   }
   /** Saves a new exercise order for the selected workout (sort_order 0, 1, 2...). False if any write failed. */
   async function saveOrder(ids: string[]): Promise<boolean> {
+    const did = dayId;
     const res = await Promise.all(ids.map((id, i) => supabase.from('plan_exercises').update({ sort_order: i }).eq('id', id)));
     if (res.some(r => r.error)) return false;
-    setExercises(prev => ids.map(id => prev.find(e => e.id === id)).filter((e): e is PlanEx => !!e));
+    if (dayRef.current === did) setExercises(prev => ids.map(id => prev.find(e => e.id === id)).filter((e): e is PlanEx => !!e));
     return true;
   }
   async function removeExercise(id: string) {
+    const did = dayId;
     const name = exercises.find(e => e.id === id)?.exercise_name ?? 'this exercise';
     if (!confirm(`Remove ${name} from this workout? Sets you already logged stay in your History.`)) return;
     setEditId('');
-    await supabase.from('plan_exercises').delete().eq('id', id); await loadExercises(dayId);
+    const { error } = await supabase.from('plan_exercises').delete().eq('id', id);
+    if (error) return setMessage('Error: ' + error.message);
+    if (dayRef.current === did) await loadExercises(did);
   }
   async function removeDay(id: string) {
+    const pid = planId;
     const name = days.find(d => d.id === id)?.day_name ?? 'this workout';
-    if (!confirm(`Remove ${name} from this plan? Workouts you already did stay in your History.`)) return;
-    await supabase.from('workout_days').delete().eq('id', id); await loadDays(planId);
+    if (pending || !confirm(`Remove ${name} from this plan? Workouts you already did stay in your History.`)) return;
+    setPending('remove');
+    const { error } = await supabase.from('workout_days').delete().eq('id', id);
+    setPending('');
+    if (error) return setMessage('Error: ' + error.message);
+    if (planRef.current === pid) await loadDays(pid);
   }
   async function removePlan(id: string) {
-  if (!confirm('Delete this whole plan?')) return;
-  await supabase.from('workout_plans').delete().eq('id', id);
-  await loadPlans();
-}
+    if (pending || !confirm(`Delete ${nameOf(id)}? Workouts you already did stay in your History.`)) return;
+    setPending('remove');
+    const { error } = await supabase.from('workout_plans').delete().eq('id', id);
+    setPending('');
+    if (error) return setMessage('Error: ' + error.message);
+    if (planRef.current === id) selectPlan('');
+    await loadPlans();
+  }
 
   const plan = plans.find(p => p.id === planId);
-  const day = days.find(d => d.id === dayId);
+  const daysReady = !!planId && daysFor === planId; // the workouts shown belong to the plan shown
+  const exReady = !!dayId && exFor === dayId;       // the exercises shown belong to the workout shown
+  const day = daysReady ? days.find(d => d.id === dayId) : undefined;
+  const locked = !!pending;
+  const fieldset = 'm-0 min-w-0 border-0 p-0';
   const numberFields = (vals: [string, string, (v: string) => void][]) => (
     <div className="grid grid-cols-3 gap-2">
       {vals.map(([label, value, set]) => (
@@ -239,18 +330,18 @@ export default function PlanPage() {
             {plans.length > 1 ? (
               <label className="mt-3 block">
                 <span className="sr-only">Plan</span>
-                <select value={planId} onChange={e => setPlanId(e.target.value)} className={ui.input}>
+                <select value={planId} disabled={locked} onChange={e => selectPlan(e.target.value)} className={ui.input}>
                   {plans.map(p => <option key={p.id} value={p.id}>{p.name}{p.id === currentId ? ' (current)' : ''}</option>)}
                 </select>
               </label>
             ) : <p className="text-fl-tx2">{plan?.name}</p>}
             {plans.length > 1 && planId && (planId === currentId
               ? <p className="mt-2 flex items-center gap-1.5 text-sm text-fl-tx2"><Icon name="check" size={16} className="text-fl-ok" /> This is your current plan. Home and Log follow it.</p>
-              : <button onClick={makeCurrent} className={`${ui.secondary} mt-3`}>Make this my current plan</button>)}
+              : <button onClick={makeCurrent} disabled={locked} className={`${ui.secondary} mt-3`}>{pending === 'current' ? 'Saving...' : 'Make this my current plan'}</button>)}
             {planId && (
               <div className="-ml-2 mt-1 flex gap-1">
-                <button onClick={() => setRenaming({ kind: 'plan', value: plan?.name ?? '' })} className={ui.textBtn}>Rename plan</button>
-                <button onClick={() => removePlan(planId)} className={ui.dangerText}>Delete plan</button>
+                <button disabled={locked} onClick={() => setRenaming({ kind: 'plan', value: plan?.name ?? '' })} className={ui.textBtn}>Rename plan</button>
+                <button disabled={locked} onClick={() => removePlan(planId)} className={ui.dangerText}>Delete plan</button>
               </div>
             )}
             {renaming?.kind === 'plan' && renameBox('Rename plan to')}
@@ -258,29 +349,33 @@ export default function PlanPage() {
 
           {/* Workouts in the plan */}
           {planId && (
-            <section className={ui.card}>
+            <section className={ui.card} aria-busy={!daysReady || locked}>
+              <fieldset className={fieldset} disabled={!daysReady || locked}>
               <h2 className={ui.h2}>Workouts</h2>
               <p className={`${ui.sub} mb-3`}>They rotate in this order. Tap one to see or change its exercises.</p>
               <div className="flex flex-wrap gap-2">
-                {days.map(d => (
-                  <button key={d.id} onClick={() => setDayId(d.id)} aria-pressed={d.id === dayId}
+                {daysReady && days.map(d => (
+                  <button key={d.id} onClick={() => selectDay(d.id)} aria-pressed={d.id === dayId}
                     className={`${ui.pill} ${d.id === dayId ? ui.pillOn : ui.pillOff}`}>{d.day_name}</button>
                 ))}
-                {days.length === 0 && <p className={ui.sub}>No workouts yet. Add one below.</p>}
+                {!daysReady && <p className={ui.sub}>Loading workouts...</p>}
+                {daysReady && days.length === 0 && <p className={ui.sub}>No workouts yet. Add one below.</p>}
               </div>
               <div className="mt-4 flex gap-2">
                 <label className="min-w-0 flex-1">
                   <span className="sr-only">New workout name</span>
                   <input className={ui.input} placeholder="New workout, e.g. Push" value={dayName} onChange={e => setDayName(e.target.value)} />
                 </label>
-                <button onClick={addDay} className={ui.secondaryInline}>Add</button>
+                <button onClick={addDay} className={ui.secondaryInline}>{pending === 'day' ? 'Adding...' : 'Add'}</button>
               </div>
+              </fieldset>
             </section>
           )}
 
           {/* The selected workout */}
           {day && (
-            <section className={`${ui.card} mt-4`}>
+            <section className={`${ui.card} mt-4`} aria-busy={!exReady || locked}>
+              <fieldset className={fieldset} disabled={!exReady || locked}>
               <div className="flex items-center justify-between gap-2">
                 <h2 className="text-xl font-bold">{day.day_name}</h2>
                 <div className="-mr-2 flex">
@@ -338,18 +433,20 @@ export default function PlanPage() {
                 ))}
               </ul>
               )}
-              {exercises.length === 0 && <p className={`${ui.sub} py-2`}>No exercises yet.</p>}
+              {!exReady && <p className={`${ui.sub} py-2`}>Loading exercises...</p>}
+              {exReady && exercises.length === 0 && <p className={`${ui.sub} py-2`}>No exercises yet.</p>}
 
               <div className="mt-4 space-y-2 border-t border-fl-line pt-4">
                 <h3 className="font-semibold">Add an exercise</h3>
                 <ExercisePicker value={exerciseName} onChange={setExerciseName} onPick={ex => setExerciseId(ex?.id ?? '')} />
                 {numberFields([['Sets', sets, setSets], ['Min reps', repMin, setRepMin], ['Max reps', repMax, setRepMax]])}
-                <button onClick={addExercise} className={ui.primary}>Add exercise</button>
+                <button onClick={addExercise} className={ui.primary}>{pending === 'exercise' ? 'Adding...' : 'Add exercise'}</button>
               </div>
+              </fieldset>
             </section>
           )}
 
-          {planId && days.length > 0 && <ScheduleEditor planId={planId} days={days} />}
+          {daysReady && days.length > 0 && <ScheduleEditor key={planId} planId={planId} days={days} />}
         </>
       )}
 
@@ -375,7 +472,7 @@ export default function PlanPage() {
             </select>
           </label>
           <p className={`${ui.sub} mb-4 mt-2`}>{TEMPLATES.find(t => t.id === tplId)?.blurb}</p>
-          <button onClick={applyTemplate} disabled={busy} className={ui.secondary}>{busy ? 'Adding...' : 'Add this template'}</button>
+          <button onClick={applyTemplate} disabled={locked} className={ui.secondary}>{pending === 'template' ? 'Adding...' : 'Add this template'}</button>
         </section>
 
         <section className={ui.card}>
@@ -385,7 +482,7 @@ export default function PlanPage() {
               <span className="sr-only">New plan name</span>
               <input className={ui.input} placeholder="Plan name, e.g. My split" value={planName} onChange={e => setPlanName(e.target.value)} />
             </label>
-            <button onClick={createPlan} className={ui.secondaryInline}>Create</button>
+            <button onClick={createPlan} disabled={locked} className={ui.secondaryInline}>{pending === 'plan' ? 'Creating...' : 'Create'}</button>
           </div>
         </section>
 
