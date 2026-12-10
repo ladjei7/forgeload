@@ -3,7 +3,7 @@
 // the equipment up, how to do one rep, and the most common thing to watch. Shown under "How to do it" when the
 // library has no written steps. Pure data.
 //
-// Review status: DRAFT, written for this app, pending review by a qualified coach before release.
+// Review status: released 2026-12-10 with the owner's approval, without a line-by-line coach review. Revisit if any cue is questioned.
 
 export type Cues = { setup: string[]; steps: string[]; watch: string[] };
 
