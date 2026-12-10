@@ -13,7 +13,8 @@ import { toSessions, exerciseKey, type DbLog } from '../lib/engine/fromDb';
 import { pickCheckIns, recentlySwappedIn, SWAP_DAYS, type CheckInReason } from '../lib/effortCheckIns';
 import { loadEvents } from '../lib/events';
 import { resolveEntry, type Entry } from '../lib/setEntry';
-import { DELOAD_UNTIL_KEY, DELOAD_HINT, deloadByDefault, weekEnd } from '../lib/deload';
+import { DELOAD_HINT, deloadByDefault, weekEnd } from '../lib/deload';
+import { getOwn, setOwn, ACCOUNT } from '../lib/deviceStore';
 import { savePrefs } from '../lib/prefs';
 import { scheduleRestAlert, cancelRestAlert, beepOn, beep, unlockAudio, deviceRegistered, restAlertsOn } from '../lib/push';
 import { strength } from '../lib/progressStats';
@@ -65,17 +66,19 @@ type HistRow = {
   target_sets?: number | null; target_rep_min?: number | null; target_rep_max?: number | null;
 };
 
-const LS = { plan: 'fl-plan', rest: 'fl-rest', draft: (id: string) => `fl-draft-${id}`, swaps: (id: string) => `fl-swaps-${id}`,
-  checkIns: (id: string) => `fl-checkins-${id}`, effortSkips: (id: string) => `fl-effort-skips-${id}`, effortAsked: 'fl-effort-asked' };
+// Account data on this device, filed under the signed-in person (lib/deviceStore.ts). Only Focus mode ('fl-log-mode') is a
+// device preference shared by everyone on this browser.
+const LS = { plan: ACCOUNT.plan, rest: ACCOUNT.rest, draft: ACCOUNT.draft, swaps: ACCOUNT.swaps,
+  checkIns: ACCOUNT.checkIns, effortSkips: ACCOUNT.effortSkips, effortAsked: ACCOUNT.effortAsked }
 // Effort check-ins: which exercises this workout asks about (fixed for the workout), which were skipped, and when
 // each exercise was last asked on this device (so a skipped question still rotates to other exercises).
-function readJson<T>(key: string, fallback: T): T { try { const v = JSON.parse(lsGet(key) ?? 'null'); return v && typeof v === 'object' ? v as T : fallback; } catch { return fallback; } }
+function readJson<T>(key: string, fallback: T): T { try { const v = JSON.parse(getOwn(key) ?? 'null'); return v && typeof v === 'object' ? v as T : fallback; } catch { return fallback; } }
 // A swap-for-today is remembered per session so a reload mid-workout keeps it. The plan itself is not touched unless the user asks.
 type Swap = { name: string; id: string | null; fromName: string; fromId: string | null };
-function readSwaps(sessionId: string | undefined): Record<string, Swap> { if (!sessionId) return {}; try { return JSON.parse(lsGet(LS.swaps(sessionId)) ?? '{}'); } catch { return {}; } }
+function readSwaps(sessionId: string | undefined): Record<string, Swap> { if (!sessionId) return {}; try { return JSON.parse(getOwn(LS.swaps(sessionId)) ?? '{}'); } catch { return {}; } }
 
 function lsGet(key: string): string | null { try { return localStorage.getItem(key); } catch { return null; } }
-function readDrafts(sessionId: string): Record<string, unknown> { try { return JSON.parse(lsGet(LS.draft(sessionId)) ?? '{}'); } catch { return {}; } }
+function readDrafts(sessionId: string): Record<string, unknown> { try { return JSON.parse(getOwn(LS.draft(sessionId)) ?? '{}'); } catch { return {}; } }
 function lsSet(key: string, v: string | null) { try { if (v === null) localStorage.removeItem(key); else localStorage.setItem(key, v); } catch { /* storage unavailable: app still works */ } }
 
 const one = <T,>(x: T | T[] | null): T | null => (Array.isArray(x) ? x[0] ?? null : x);
@@ -107,7 +110,7 @@ export default function LogPage() {
   const [starting, setStarting] = useState(false);
   // Deload: off by default; on when a "rest of this week" choice on this device covers today.
   // (Read once on the device; the block only renders after the workout loads, so server and client match.)
-  const [deloadWeek, setDeloadWeek] = useState(() => typeof window !== 'undefined' && deloadByDefault(lsGet(DELOAD_UNTIL_KEY), localDateString()));
+  const [deloadWeek, setDeloadWeek] = useState(() => typeof window !== 'undefined' && deloadByDefault(getOwn(ACCOUNT.deloadUntil), localDateString()));
   const [deload, setDeload] = useState(deloadWeek);
   const [error, setError] = useState('');
   // A problem with one set is shown under that set, where the person is looking.
@@ -283,7 +286,7 @@ export default function LogPage() {
       }
     }
     let drafts: Record<string, { weight: string; reps: string }[]> = {};
-    if (activeSession) { try { drafts = JSON.parse(lsGet(LS.draft(activeSession.id)) ?? '{}'); } catch { drafts = {}; } }
+    if (activeSession) { try { drafts = JSON.parse(getOwn(LS.draft(activeSession.id)) ?? '{}'); } catch { drafts = {}; } }
     const next: Record<string, SetRow[]> = {};
     for (const ex of list) {
       // A set goes to the row its number names; duplicates or strays get extra rows. None is hidden or overwritten.
@@ -367,14 +370,14 @@ export default function LogPage() {
         setPrefsReady(true);
         // "Rest of this week as deload" lives on the account (any device); this device keeps a copy for offline.
         if (p && p.deload_until !== undefined) {
-          lsSet(DELOAD_UNTIL_KEY, p.deload_until);
+          setOwn(ACCOUNT.deloadUntil, p.deload_until);
           const on = deloadByDefault(p.deload_until, localDateString());
           setDeloadWeek(on);
           setDeload(on); // a resumed workout below replaces this with its own saved value
         }
         const planList = (pData ?? []) as Plan[];
         setPlans(planList);
-        const savedRest = lsGet(LS.rest);
+        const savedRest = getOwn(LS.rest);
         if (savedRest) { try { const r = JSON.parse(savedRest); if (r.end > Date.now()) setRest(r); } catch { /* ignore */ } }
         if (planList.length === 0) return;
 
@@ -395,7 +398,7 @@ export default function LogPage() {
           await loadDayContext(s.workout_day_id, s);
           return;
         }
-        const stored = lsGet(LS.plan);
+        const stored = getOwn(LS.plan);
         const pid = pickCurrent(planList, stored)!.id;
         setPlanId(pid);
         await loadPlanDays(pid);
@@ -456,7 +459,7 @@ export default function LogPage() {
     if (!session) return;
     const drafts: Record<string, { weight: string; reps: string }[]> = {};
     for (const [id, rs] of Object.entries(rows)) drafts[id] = rs.map(r => (r.done ? { weight: '', reps: '' } : { weight: r.weight, reps: r.reps }));
-    lsSet(LS.draft(session.id), JSON.stringify(drafts));
+    setOwn(LS.draft(session.id), JSON.stringify(drafts));
   }, [rows, session]);
 
   // ---------- derived ----------
@@ -498,8 +501,8 @@ export default function LogPage() {
     const asked = readJson<Record<string, string>>(LS.effortAsked, {});
     const at = new Date().toISOString();
     for (const ex of exercises) if (checkInPlan.map[ex.id]) asked[exerciseKey(ex)] = at;
-    lsSet(LS.checkIns(session.id), JSON.stringify(checkInPlan.map));
-    lsSet(LS.effortAsked, JSON.stringify(asked));
+    setOwn(LS.checkIns(session.id), JSON.stringify(checkInPlan.map));
+    setOwn(LS.effortAsked, JSON.stringify(asked));
   }, [session, checkInPlan, exercises]);
   /** This exercise is finished and its check-in question is waiting (on, picked, not answered, not skipped). */
   const effortPending = (ex: PlanEx, rs: SetRow[] = rows[ex.id] ?? []) =>
@@ -561,17 +564,17 @@ export default function LogPage() {
   }
   function startRest(seconds: number) {
     const r = { end: clockNow() + seconds * 1000, total: seconds };
-    setNow(clockNow()); setRest(r); lsSet(LS.rest, JSON.stringify(r));
+    setNow(clockNow()); setRest(r); setOwn(LS.rest, JSON.stringify(r));
   }
   function adjustRest(delta: number) {
     if (!rest) return;
     const r = rest.paused !== undefined ? { ...rest, paused: Math.max(0, rest.paused + delta) } : { ...rest, end: Math.max(Date.now(), rest.end + delta * 1000) };
-    setRest(r); lsSet(LS.rest, JSON.stringify(r));
+    setRest(r); setOwn(LS.rest, JSON.stringify(r));
   }
   function togglePause() {
     if (!rest) return;
     const r: Rest = rest.paused !== undefined ? { end: Date.now() + rest.paused * 1000, total: rest.total } : { ...rest, paused: restLeft };
-    setNow(Date.now()); setRest(r); lsSet(LS.rest, JSON.stringify(r));
+    setNow(Date.now()); setRest(r); setOwn(LS.rest, JSON.stringify(r));
   }
   function toggleFocus() {
     const turningOn = !focus;
@@ -579,7 +582,7 @@ export default function LogPage() {
     // Land on the set entry, not wherever the list happened to be scrolled.
     if (turningOn && session) setTimeout(() => document.getElementById('focus-entry')?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }), 150);
   }
-  function stopRest() { setRest(null); lsSet(LS.rest, null); }
+  function stopRest() { setRest(null); setOwn(LS.rest, null); }
 
   async function changePlan(pid: string) {
     setPlanId(pid); setShowPicker(false); void setCurrentPlan(pid);
@@ -619,13 +622,13 @@ export default function LogPage() {
   /** Mark this workout as a deload (or not). Saved through the outbox, so it works offline. Never blocks logging. */
   function toggleDeload(on: boolean) {
     setDeload(on);
-    if (!on && deloadWeek) { setDeloadWeek(false); lsSet(DELOAD_UNTIL_KEY, null); void savePrefs({ deload_until: null }); }
+    if (!on && deloadWeek) { setDeloadWeek(false); setOwn(ACCOUNT.deloadUntil, null); void savePrefs({ deload_until: null }); }
     if (session) { addOp({ opId: newId(), kind: 'deload', sessionId: session.id, at: clockNow(), isDeload: on }); void syncNow(); }
   }
   function toggleDeloadWeek(on: boolean) {
     setDeloadWeek(on);
     const until = on ? weekEnd(localDateString()) : null;
-    lsSet(DELOAD_UNTIL_KEY, until);
+    setOwn(ACCOUNT.deloadUntil, until);
     void savePrefs({ deload_until: until }); // to the account, so other devices follow; the device copy covers offline
     if (on && !deload) toggleDeload(true);
   }
@@ -660,8 +663,8 @@ export default function LogPage() {
       if (err) return setError('Could not change your plan. Check your connection and try again.');
       delete sw[ex.id];
     } else sw[ex.id] = { name: to.name, id: to.id, fromName: orig.fromName, fromId: orig.fromId };
-    lsSet(LS.swaps(session.id), JSON.stringify(sw));
-    const d = readDrafts(session.id); delete d[ex.id]; lsSet(LS.draft(session.id), JSON.stringify(d)); // typed numbers belonged to the old exercise
+    setOwn(LS.swaps(session.id), JSON.stringify(sw));
+    const d = readDrafts(session.id); delete d[ex.id]; setOwn(LS.draft(session.id), JSON.stringify(d)); // typed numbers belonged to the old exercise
     logEvent('swap', { from: { id: ex.exercise_id, name: ex.exercise_name }, to, scope: swapPlan ? 'plan' : 'today', ...(swapReason ? { reason: swapReason } : {}) });
     setSwapFor(''); setSwapName(''); setSwapId(''); setSwapPlan(false); setSwapReason('');
     await loadDayContext(session.workout_day_id, session);
@@ -735,7 +738,7 @@ export default function LogPage() {
     const wasPending = effortPending(ex);
     setEffortOpen(m => ({ ...m, [ex.id]: false }));
     if (!session || !wasPending) return;
-    lsSet(LS.effortSkips(session.id), JSON.stringify({ ...effortSkips, [ex.id]: true })); setSkipsVersion(v => v + 1);
+    setOwn(LS.effortSkips(session.id), JSON.stringify({ ...effortSkips, [ex.id]: true })); setSkipsVersion(v => v + 1);
     bringNextIntoView(ex, (rowsRef.current[ex.id] ?? []).length - 1, true);
   }
 
@@ -760,7 +763,7 @@ export default function LogPage() {
       const { error: err } = await supabase.from('workout_sessions').delete().eq('id', session.id);
       if (err) throw err;
       dropSession(session.id); // explicit discard: pending writes for this workout are no longer wanted
-      lsSet(LS.draft(session.id), null); stopRest();
+      setOwn(LS.draft(session.id), null); stopRest();
       setSession(null); await loadPlanDays(planId);
     } catch {
       setError('Could not discard the workout. Try again.');
@@ -814,7 +817,7 @@ export default function LogPage() {
     const firstTime = Object.keys(bestSet).length === 0;
     const minutes = Math.max(1, Math.round((Date.now() - new Date(session.started_at).getTime()) / 60000));
     setSummary({ dayName, minutes, exercises: exCount, sets, volume: Math.round(volume), prs, firstTime });
-    lsSet(LS.draft(session.id), null); stopRest();
+    setOwn(LS.draft(session.id), null); stopRest();
     setSession(null);
     await loadPlanDays(planId);
   }

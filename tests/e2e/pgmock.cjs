@@ -3,7 +3,12 @@
 // GET /__dump returns the tables; POST /__reset?seed=NAME reseeds.
 const http = require('http');
 const { randomUUID } = require('crypto');
-const UID = 'u1';
+let UID = 'u1'; // current request's user (from the bearer token)
+const ACCOUNTS = { 'a@test.dev': 'uA', 'b@test.dev': 'uB', 't@example.com': 'u1' };
+const b64 = o => Buffer.from(JSON.stringify(o)).toString('base64url');
+const jwtFor = uid => 'x.' + b64({ sub: uid, exp: Math.floor(Date.now() / 1000) + 36000, role: 'authenticated' }) + '.y';
+const uidFrom = h => { try { const t = (h || '').replace(/^Bearer /, ''); return JSON.parse(Buffer.from(t.split('.')[1], 'base64url').toString()).sub || null; } catch { return null; } };
+const pushCalls = [];
 const user = { id: UID, aud: 'authenticated', role: 'authenticated', email: 't@example.com', app_metadata: {}, user_metadata: {}, created_at: '2026-01-01T00:00:00Z' };
 let db;
 let failWrites = false;
@@ -12,30 +17,40 @@ const now = () => new Date().toISOString();
 function seed(name) {
   db = { workout_plans: [], workout_days: [], plan_exercises: [], workout_sessions: [], exercise_logs: [], exercise_sets: [], exercises: [],
     user_training_prefs: [], exercise_settings: [], user_events: [], user_exercise_prefs: [], plan_schedules: [], schedule_decisions: [], entitlements: [] };
-  db.user_training_prefs.push({ user_id: UID, track_rir: true, ask_effort: true, unit: 'lb' });
-  db.workout_plans.push({ id: 'p1', name: 'QA plan', is_active: true, created_at: '2026-01-01T00:00:00Z', user_id: UID });
-  const custom = { id: 'ex-cable', name: 'ForgeLoad QA Cable Row', user_id: UID, tracking_type: 'weight_reps', equipment: 'Cable', mechanic: 'compound', load_convention: null, instructions: null, muscle_group: 'Back', is_custom: true };
+  db.user_training_prefs.push({ user_id: 'u1', track_rir: true, ask_effort: true, unit: 'lb' });
+  db.workout_plans.push({ id: 'p1', name: 'QA plan', is_active: true, created_at: '2026-01-01T00:00:00Z', user_id: 'u1' });
+  const custom = { id: 'ex-cable', name: 'ForgeLoad QA Cable Row', user_id: 'u1', tracking_type: 'weight_reps', equipment: 'Cable', mechanic: 'compound', load_convention: null, instructions: null, muscle_group: 'Back', is_custom: true };
   db.exercises.push(custom);
   if (name === 'control') {
-    db.workout_days.push({ id: 'd1', plan_id: 'p1', day_name: 'Control A', sort_order: 0, user_id: UID });
-    ['Leg Press', 'Machine Chest Press', 'Chest-Supported Machine Row'].forEach((n, i) => db.plan_exercises.push({ id: `pe${i + 1}`, workout_day_id: 'd1', exercise_name: n, exercise_id: null, target_sets: 3, rep_min: 8, rep_max: 12, sort_order: i, user_id: UID }));
+    db.workout_days.push({ id: 'd1', plan_id: 'p1', day_name: 'Control A', sort_order: 0, user_id: 'u1' });
+    ['Leg Press', 'Machine Chest Press', 'Chest-Supported Machine Row'].forEach((n, i) => db.plan_exercises.push({ id: `pe${i + 1}`, workout_day_id: 'd1', exercise_name: n, exercise_id: null, target_sets: 3, rep_min: 8, rep_max: 12, sort_order: i, user_id: 'u1' }));
   } else {
-    db.workout_days.push({ id: 'd1', plan_id: 'p1', day_name: 'QA – two prescriptions', sort_order: 0, user_id: UID });
-    db.plan_exercises.push({ id: 'pe1', workout_day_id: 'd1', exercise_name: custom.name, exercise_id: name === 'named' ? null : custom.id, target_sets: 1, rep_min: 4, rep_max: 6, sort_order: 0, user_id: UID });
-    db.plan_exercises.push({ id: 'pe2', workout_day_id: 'd1', exercise_name: custom.name, exercise_id: name === 'named' ? null : custom.id, target_sets: 2, rep_min: 8, rep_max: 12, sort_order: 1, user_id: UID });
+    db.workout_days.push({ id: 'd1', plan_id: 'p1', day_name: 'QA – two prescriptions', sort_order: 0, user_id: 'u1' });
+    db.plan_exercises.push({ id: 'pe1', workout_day_id: 'd1', exercise_name: custom.name, exercise_id: name === 'named' ? null : custom.id, target_sets: 1, rep_min: 4, rep_max: 6, sort_order: 0, user_id: 'u1' });
+    db.plan_exercises.push({ id: 'pe2', workout_day_id: 'd1', exercise_name: custom.name, exercise_id: name === 'named' ? null : custom.id, target_sets: 2, rep_min: 8, rep_max: 12, sort_order: 1, user_id: 'u1' });
   }
   if (name === 'legacy' || name === 'legacy-single') {
     // A workout left open by the old version: one shared log for the lift, random id, no plan_exercise_id.
     if (name === 'legacy-single') db.plan_exercises = db.plan_exercises.filter(p => p.id === 'pe1');
-    db.workout_sessions.push({ id: 'sess-legacy', workout_day_id: 'd1', session_date: '2026-12-10', started_at: '2026-12-10T08:52:16Z', completed_at: null, is_deload: false, day_name: 'QA – two prescriptions', user_id: UID, created_at: '2026-12-10T08:52:16Z', notes: null });
-    db.exercise_logs.push({ id: 'aaaaaaaa-0000-4000-8000-000000000001', workout_session_id: 'sess-legacy', exercise_name: custom.name, exercise_id: custom.id, target_sets: 1, target_rep_min: 4, target_rep_max: 6, effort: null, user_id: UID });
+    db.workout_sessions.push({ id: 'sess-legacy', workout_day_id: 'd1', session_date: '2026-12-10', started_at: '2026-12-10T08:52:16Z', completed_at: null, is_deload: false, day_name: 'QA – two prescriptions', user_id: 'u1', created_at: '2026-12-10T08:52:16Z', notes: null });
+    db.exercise_logs.push({ id: 'aaaaaaaa-0000-4000-8000-000000000001', workout_session_id: 'sess-legacy', exercise_name: custom.name, exercise_id: custom.id, target_sets: 1, target_rep_min: 4, target_rep_max: 6, effort: null, user_id: 'u1' });
     const L = 'aaaaaaaa-0000-4000-8000-000000000001';
-    db.exercise_sets.push({ id: 's-80', exercise_log_id: L, set_number: 1, reps: 5, weight: 80, rir: 1, set_type: 'working', skipped: false, completed: true, user_id: UID });
-    db.exercise_sets.push({ id: 's-60a', exercise_log_id: L, set_number: 1, reps: 10, weight: 60, rir: 2, set_type: 'working', skipped: false, completed: true, user_id: UID });
-    if (name === 'legacy') db.exercise_sets.push({ id: 's-60b', exercise_log_id: L, set_number: 2, reps: 9, weight: 60, rir: 2, set_type: 'working', skipped: false, completed: true, user_id: UID });
+    db.exercise_sets.push({ id: 's-80', exercise_log_id: L, set_number: 1, reps: 5, weight: 80, rir: 1, set_type: 'working', skipped: false, completed: true, user_id: 'u1' });
+    db.exercise_sets.push({ id: 's-60a', exercise_log_id: L, set_number: 1, reps: 10, weight: 60, rir: 2, set_type: 'working', skipped: false, completed: true, user_id: 'u1' });
+    if (name === 'legacy') db.exercise_sets.push({ id: 's-60b', exercise_log_id: L, set_number: 2, reps: 9, weight: 60, rir: 2, set_type: 'working', skipped: false, completed: true, user_id: 'u1' });
   }
 }
 seed(process.env.SEED || 'fl01');
+function seedTwo() {
+  seed('control');
+  for (const t of Object.keys(db)) db[t] = db[t].filter(r => r.user_id !== 'u1' || t === 'exercises');
+  for (const [uid, unit] of [['uA', 'kg'], ['uB', 'lb']]) {
+    db.user_training_prefs.push({ user_id: uid, track_rir: false, ask_effort: true, unit });
+    db.workout_plans.push({ id: 'p-' + uid, name: 'Plan ' + uid, is_active: true, created_at: '2026-01-01T00:00:00Z', user_id: uid });
+    db.workout_days.push({ id: 'd-' + uid, plan_id: 'p-' + uid, day_name: 'Day ' + uid, sort_order: 0, user_id: uid });
+    ['Leg Press', 'Machine Chest Press'].forEach((n, i) => db.plan_exercises.push({ id: `pe-${uid}-${i}`, workout_day_id: 'd-' + uid, exercise_name: n, exercise_id: null, target_sets: 2, rep_min: 8, rep_max: 12, sort_order: i, user_id: uid }));
+  }
+}
 
 const CHILD = { // parent table -> embed name -> [child table, fk]
   exercise_logs: { exercise_sets: ['exercise_sets', 'exercise_log_id'] },
@@ -113,9 +128,19 @@ http.createServer((req, res) => {
     if (u.pathname === '/__dump') return send(200, db);
     if (u.pathname === '/__fail') { failWrites = u.searchParams.get('on') === '1'; return send(200, { failWrites }); }
     if (failWrites && u.pathname.startsWith('/rest/v1/') && ['POST', 'PATCH', 'DELETE'].includes(req.method) && !u.pathname.includes('/rpc/')) return send(503, { message: 'Service Unavailable' });
-    if (u.pathname === '/__reset') { seed(u.searchParams.get('seed') || 'fl01'); return send(200, { ok: true }); }
-    if (u.pathname.startsWith('/auth/v1/user')) return send(200, user);
+    if (u.pathname === '/__reset') { const sd = u.searchParams.get('seed') || 'fl01'; if (sd === 'two') seedTwo(); else seed(sd); pushCalls.length = 0; return send(200, { ok: true }); }
+    UID = uidFrom(req.headers.authorization) || 'anon';
+    if (u.pathname === '/__push') return send(200, pushCalls);
+    if (u.pathname.startsWith('/auth/v1/token')) {
+      const b = JSON.parse(body || '{}'); const uid = ACCOUNTS[b.email];
+      if (!uid) return send(400, { error: 'invalid_grant', error_description: 'Invalid login credentials', code: 'invalid_credentials' });
+      const usr = { ...user, id: uid, email: b.email };
+      return send(200, { access_token: jwtFor(uid), refresh_token: 'r-' + uid, expires_in: 36000, expires_at: Math.floor(Date.now() / 1000) + 36000, token_type: 'bearer', user: usr });
+    }
+    if (u.pathname.startsWith('/auth/v1/logout')) { res.writeHead(204, h); return res.end(); }
+    if (u.pathname.startsWith('/auth/v1/user')) return send(200, { ...user, id: UID, email: Object.keys(ACCOUNTS).find(k => ACCOUNTS[k] === UID) || 't@example.com' });
     if (u.pathname.startsWith('/auth/v1')) return send(200, {});
+    if (u.pathname.startsWith('/functions/v1/push')) { const b = JSON.parse(body || '{}'); pushCalls.push({ uid: UID, action: b.action, deviceId: b.deviceId }); return send(200, b.action === 'config' ? { publicKey: 'x' } : { ok: true }); }
     if (u.pathname.startsWith('/functions/v1')) return send(200, {});
     if (u.pathname.endsWith('/rpc/search_exercises')) return send(200, [{ id: 'ex-seated', name: 'Seated Cable Row', muscle_group: 'Back', equipment: 'Cable', is_custom: false, favorite: false }]);
     if (u.pathname.startsWith('/rest/v1/rpc/')) return send(200, u.pathname.endsWith('my_tier') ? 'free' : []);
@@ -138,7 +163,7 @@ http.createServer((req, res) => {
     try {
       if (req.method === 'GET' || req.method === 'HEAD') {
         if (process.env.NO_OCC_COLS && /exercise_logs\s*\([^)]*(plan_exercise_id|sort_order)/.test(u.searchParams.get('select') || '')) return send(400, { code: '42703', message: 'column exercise_logs_1.plan_exercise_id does not exist' });
-        let rows = db[table].filter(r => r.user_id === undefined || r.user_id === UID || r.user_id === null).filter(r => rowMatches(table, r, filters));
+        let rows = db[table].filter(r => r.user_id === UID || (r.user_id === null && table === 'exercises')).filter(r => rowMatches(table, r, filters));
         let shaped = rows.map(r => shape(table, r, fields));
         for (const f of fields) if (f.rel && f.inner) shaped = shaped.filter(r => Array.isArray(r[f.rel]) ? r[f.rel].length && (f.fields.every(ff => !ff.rel || !ff.inner || r[f.rel].some(c => Array.isArray(c[ff.rel]) ? c[ff.rel].length : c[ff.rel]))) : r[f.rel]);
         const ord = u.searchParams.get('order'); if (ord) { const [col, dir] = ord.split('.'); shaped.sort((a, b) => ((a[col] ?? '') < (b[col] ?? '') ? -1 : (a[col] ?? '') > (b[col] ?? '') ? 1 : 0) * (dir === 'desc' ? -1 : 1)); }
@@ -154,6 +179,10 @@ http.createServer((req, res) => {
         const written = [];
         for (const it of items) {
           const ex = it.id && db[table].find(r => r.id === it.id);
+          const rls = () => send(403, { code: '42501', message: `new row violates row-level security policy for table "${table}"` });
+          if (ex && ex.user_id !== UID) return rls();
+          if (table === 'exercise_logs' && !db.workout_sessions.some(s => s.id === it.workout_session_id && s.user_id === UID)) return rls();
+          if (table === 'exercise_sets' && !db.exercise_logs.some(l => l.id === it.exercise_log_id && l.user_id === UID)) return rls();
           if (ex) { if (!merge) return send(409, { code: '23505', message: 'duplicate key value violates unique constraint' }); Object.assign(ex, it); written.push(ex); }
           else { const row = { id: randomUUID(), user_id: UID, ...(DEFAULTS[table]?.() ?? {}), ...it }; db[table].push(row); written.push(row); }
         }
@@ -161,13 +190,13 @@ http.createServer((req, res) => {
         return send(201, undefined);
       }
       if (req.method === 'PATCH') {
-        const patch = JSON.parse(body || '{}'); const rows = db[table].filter(r => rowMatches(table, r, filters));
+        const patch = JSON.parse(body || '{}'); const rows = db[table].filter(r => r.user_id === UID && rowMatches(table, r, filters));
         rows.forEach(r => Object.assign(r, patch));
         if (/return=representation/.test(prefer)) return out(rows.map(r => shape(table, r, fields)));
         return send(204, undefined);
       }
       if (req.method === 'DELETE') {
-        const del = db[table].filter(r => rowMatches(table, r, filters)); db[table] = db[table].filter(r => !del.includes(r));
+        const del = db[table].filter(r => r.user_id === UID && rowMatches(table, r, filters)); db[table] = db[table].filter(r => !del.includes(r));
         return send(204, undefined);
       }
       return send(405, {});
