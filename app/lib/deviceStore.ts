@@ -32,6 +32,7 @@ export const ACCOUNT = {
   swaps: (sessionId: string) => `swaps-${sessionId}`,             // today-only swaps of an open workout
   checkIns: (sessionId: string) => `checkins-${sessionId}`,
   effortSkips: (sessionId: string) => `effort-skips-${sessionId}`,
+  effortShown: (sessionId: string) => `effort-shown-${sessionId}`, // check-ins actually shown in this workout (by block)
 } as const;
 
 /** Drafts the person can see on screen: removed when they sign out, so nobody else on this browser sees them. */

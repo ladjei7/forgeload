@@ -9,6 +9,7 @@ import Link from 'next/link';
 import { supabase } from '../lib/supabase';
 import { type PrevSet } from '../lib/progression';
 import { recommend, buildProfile, headline, stepText, stepProblem, type Recommendation, type ExerciseSettings, type PastSession } from '../lib/engine';
+import { restoreRest, type Rest } from '../lib/restTimer';
 import { loadLiveHistory, loadBestRows } from '../lib/historyQuery';
 import { liveHistory, bestSoFar, sameExercise, historyUnavailable, type Best } from '../lib/liveHistory';
 import { measureOf, bestOf, better, setText, countsForRecords } from '../lib/measure';
@@ -45,7 +46,6 @@ const EFFORTS: { id: Effort; title: string; sub: string }[] = [
   { id: 'very_hard', title: 'Very hard', sub: 'Close to my limit' },
   { id: 'unsure', title: 'Not sure', sub: 'I can’t tell yet' },
 ];
-type Rest = { end: number; total: number; paused?: number };
 type Session = { id: string; workout_day_id: string; started_at: string; is_deload?: boolean | null };
 type Prev = { sets: PrevSet[] };
 /** Sets saved in this workout that can't be placed in a block (see lib/occurrence.ts assignLogs). Shown, never hidden. */
@@ -60,7 +60,7 @@ type Summary = {
 // Account data on this device, filed under the signed-in person (lib/deviceStore.ts). Only Focus mode ('fl-log-mode') is a
 // device preference shared by everyone on this browser.
 const LS = { plan: ACCOUNT.plan, rest: ACCOUNT.rest, draft: ACCOUNT.draft, swaps: ACCOUNT.swaps,
-  checkIns: ACCOUNT.checkIns, effortSkips: ACCOUNT.effortSkips, effortAsked: ACCOUNT.effortAsked }
+  checkIns: ACCOUNT.checkIns, effortSkips: ACCOUNT.effortSkips, effortAsked: ACCOUNT.effortAsked, effortShown: ACCOUNT.effortShown }
 // Effort check-ins: which exercises this workout asks about (fixed for the workout), which were skipped, and when
 // each exercise was last asked on this device (so a skipped question still rotates to other exercises).
 function readJson<T>(key: string, fallback: T): T { try { const v = JSON.parse(getOwn(key) ?? 'null'); return v && typeof v === 'object' ? v as T : fallback; } catch { return fallback; } }
@@ -81,6 +81,7 @@ const clean = (v: string) => v.replace(/,/g, '.').replace(/[^0-9.]/g, '').replac
 
 export default function LogPage() {
   const [loading, setLoading] = useState(true);
+  const [plansFailed, setPlansFailed] = useState(false); // the plan list couldn't be read: never "you do not have a plan"
   const [plans, setPlans] = useState<Plan[]>([]);
   const [planId, setPlanId] = useState('');
   const [days, setDays] = useState<Day[]>([]);
@@ -339,10 +340,11 @@ export default function LogPage() {
   useEffect(() => {
     (async () => {
       try {
-        const [{ data: pData }, { data: prefs }] = await Promise.all([
+        const [{ data: pData, error: pErr }, { data: prefs }] = await Promise.all([
           supabase.from('workout_plans').select('id, name, is_active').order('created_at'),
           supabase.from('user_training_prefs').select('*').maybeSingle(),
         ]);
+        if (pErr) { setError('Could not load your plans. Check your connection and reload.'); setPlansFailed(true); setLoading(false); return; }
         const p = prefs as { ask_effort: boolean | null; track_rir: boolean | null; deload_until?: string | null } | null;
         if (p) { setAskEffort(p.ask_effort !== false); setTrackRir(p.track_rir === true); }
         setPrefsReady(true);
@@ -356,7 +358,8 @@ export default function LogPage() {
         const planList = (pData ?? []) as Plan[];
         setPlans(planList);
         const savedRest = getOwn(LS.rest);
-        if (savedRest) { try { const r = JSON.parse(savedRest); if (r.end > Date.now()) setRest(r); } catch { /* ignore */ } }
+        const restored = restoreRest(savedRest, Date.now()); // a paused timer comes back paused, however long ago its old end time was
+        if (restored) setRest(restored); else if (savedRest) setOwn(LS.rest, null);
         if (planList.length === 0) return;
 
         // Resume an unfinished workout instead of creating a duplicate.
@@ -476,15 +479,24 @@ export default function LogPage() {
     return { map: Object.fromEntries(picks.map(p => [p.id, p.reason])) as Record<string, CheckInReason>, fresh: true };
   }, [session, prefsReady, askEffort, histReady, recentSwapIds, exercises, history, lastEffortAt]);
   const checkIns = checkInPlan.map;
-  // Remember the picks for this workout, and when each exercise was last asked (so the rotation moves on even if skipped).
+  // Remember the picks for this workout, so a reload or a swap keeps the same questions.
   useEffect(() => {
     if (!session || !checkInPlan.fresh) return;
-    const asked = readJson<Record<string, string>>(LS.effortAsked, {});
-    const at = new Date().toISOString();
-    for (const ex of exercises) if (checkInPlan.map[ex.id]) asked[exerciseKey(ex)] = at;
     setOwn(LS.checkIns(session.id), JSON.stringify(checkInPlan.map));
-    setOwn(LS.effortAsked, JSON.stringify(asked));
-  }, [session, checkInPlan, exercises]);
+  }, [session, checkInPlan]);
+  /**
+   * A picked question counts as asked only once it is actually on screen (FL-15): leaving the workout early, or never
+   * reaching that exercise, doesn't use up its turn. Recorded once per block per workout, for this account only.
+   */
+  function markShown(ex: PlanEx) {
+    if (!session) return;
+    const shown = readJson<Record<string, string>>(LS.effortShown(session.id), {});
+    if (shown[ex.id]) return;
+    const at = new Date().toISOString();
+    setOwn(LS.effortShown(session.id), JSON.stringify({ ...shown, [ex.id]: at }));
+    const asked = readJson<Record<string, string>>(LS.effortAsked, {});
+    setOwn(LS.effortAsked, JSON.stringify({ ...asked, [exerciseKey(ex)]: at })); // the rotation moves on even if skipped
+  }
   /** This exercise is finished and its check-in question is waiting (on, picked, not answered, not skipped). */
   const effortPending = (ex: PlanEx, rs: SetRow[] = rows[ex.id] ?? []) =>
     askEffort && !!session && !!checkIns[ex.id] && rs.length > 0 && rs.every(r => r.done) && !efforts[ex.id] && !effortSkips[ex.id];
@@ -837,6 +849,7 @@ export default function LogPage() {
     );
     if (open || pending) return (
       <div id={`effort-${ex.id}`} className="mt-3 scroll-mb-[150px] rounded-xl bg-fl-s2 p-3" role="group" aria-label={`How challenging was ${exLabel(ex)}?`}>
+        {pending && <OnShown onShown={() => markShown(ex)} />}
         <div className="mb-2 flex items-baseline justify-between gap-2">
           <p className="font-semibold">How challenging was that?</p>
           <span className="shrink-0 text-xs text-fl-tx2">Optional</span>
@@ -921,6 +934,15 @@ export default function LogPage() {
     );
   }
 
+  if (plansFailed) {
+    return (
+      <main className="mx-auto max-w-xl px-4 pt-6 text-fl-tx">
+        <h1 className="mb-4 text-3xl font-bold">Start a workout</h1>
+        <p role="alert" className="rounded-xl bg-fl-s2 p-3 text-sm text-fl-bad">⚠ Couldn&apos;t load your plans. Check your connection and <button onClick={() => window.location.reload()} className="underline">try again</button>. Anything you already logged is safe.</p>
+      </main>
+    );
+  }
+
   if (plans.length === 0 || days.length === 0) {
     return (
       <main className="mx-auto max-w-xl px-4 pt-6 text-fl-tx">
@@ -952,7 +974,7 @@ export default function LogPage() {
       {session && totalSets > 0 && (
         <div className="mb-4" role="progressbar" aria-label="Sets logged" aria-valuemin={0} aria-valuemax={totalSets} aria-valuenow={doneSets}>
           <div className="mb-1 flex items-center justify-between text-xs text-fl-tx2">
-            <span>{doneSets} of {totalSets} sets logged</span>
+            <span>{doneSets} of {totalSets} {totalSets === 1 ? 'set' : 'sets'} logged</span>
             <span className="flex gap-2">
               {deloadChip}
               <button onClick={toggleFocus} aria-pressed={focus} className={`h-9 rounded-full px-3 text-xs font-semibold ${focus ? 'bg-fl-tx text-fl-bg' : 'border border-fl-field text-fl-tx'}`}>{focus ? 'Focus mode on' : 'Focus mode'}</button>
@@ -1256,8 +1278,8 @@ export default function LogPage() {
             })}
             {session && (
               <div className="mt-1 flex gap-4 text-sm">
-                <button onClick={() => addSet(ex)} className="text-fl-tx2 underline-offset-2 hover:underline">+ Add set</button>
-                {rs.length > 1 && !rs[rs.length - 1].done && <button onClick={() => removeLastSet(ex)} className="text-fl-tx2 underline-offset-2 hover:underline">Remove last set</button>}
+                <button onClick={() => addSet(ex)} className="-my-2 h-11 min-w-11 px-2 text-fl-tx2 underline-offset-2 hover:underline">+ Add set</button>
+                {rs.length > 1 && !rs[rs.length - 1].done && <button onClick={() => removeLastSet(ex)} className="-my-2 h-11 min-w-11 px-2 text-fl-tx2 underline-offset-2 hover:underline">Remove last set</button>}
               </div>
             )}
             {effortBlock(ex, rs)}
@@ -1313,4 +1335,11 @@ export default function LogPage() {
       )}
     </main>
   );
+}
+
+/** Runs once when it is first put on screen: how a check-in question counts as shown only when it really was. */
+function OnShown({ onShown }: { onShown: () => void }) {
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- once, when first shown
+  useEffect(() => { onShown(); }, []);
+  return null;
 }

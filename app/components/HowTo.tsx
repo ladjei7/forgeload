@@ -2,6 +2,7 @@
 import { useState } from 'react';
 import { supabase } from '../lib/supabase';
 import { parseSteps, videoSearchUrl } from '../lib/howto';
+import { cuesFor } from '../lib/exerciseCues';
 
 export type HowToInfo = { instructions: string | null; muscle?: string | null; equipment?: string | null };
 
@@ -42,6 +43,7 @@ export default function HowTo({ name, exerciseId, info, compact }: { name: strin
   }
 
   const steps = parseSteps(data?.instructions);
+  const cues = cuesFor(name);
   return (
     <div className="mt-1">
       <button type="button" onClick={toggle} aria-expanded={open}
@@ -58,11 +60,22 @@ export default function HowTo({ name, exerciseId, info, compact }: { name: strin
             Watch a video <span aria-hidden="true" className="ml-1">↗</span><span className="sr-only"> (opens YouTube in a new tab)</span>
           </a>
           {state === 'loading' && <p className="text-fl-tx2">Loading…</p>}
-          {state === 'error' && <p className="text-fl-tx2">Couldn&apos;t load the steps. Check your connection and tap again, or use the video link.</p>}
-          {state === 'idle' && (steps.length > 0
-            ? <ol className="list-decimal space-y-1 pl-5">{steps.map((s, i) => <li key={i}>{s}</li>)}</ol>
-            : <p className="text-fl-tx2">No written steps for this exercise yet.</p>)}
-          <p className="mt-2 text-xs text-fl-tx2">Start light while you learn the movement. If something hurts (not just effort), stop and swap the exercise.</p>
+          {state === 'error' && !cues && <p className="text-fl-tx2">Couldn&apos;t load the steps. Check your connection and tap again, or use the video link.</p>}
+          {steps.length > 0 && state === 'idle' && <ol className="list-decimal space-y-1 pl-5">{steps.map((s, i) => <li key={i}>{s}</li>)}</ol>}
+          {/* Forgeload's own setup and form cues: shown whenever the library has no written steps (also offline or if they didn't load). */}
+          {steps.length === 0 && state !== 'loading' && (cues ? (
+            <div className="space-y-2">
+              {([['Set up', cues.setup], ['Each rep', cues.steps], ['Watch for', cues.watch]] as const).map(([title, list]) => list.length > 0 && (
+                <div key={title}>
+                  <h4 className="font-semibold">{title}</h4>
+                  {title === 'Watch for'
+                    ? <ul className="list-disc space-y-1 pl-5">{list.map((s, i) => <li key={i}>{s}</li>)}</ul>
+                    : <ol className="list-decimal space-y-1 pl-5">{list.map((s, i) => <li key={i}>{s}</li>)}</ol>}
+                </div>
+              ))}
+            </div>
+          ) : state === 'idle' && <p className="text-fl-tx2">No written steps for this exercise yet. Use the video link, and start light.</p>)}
+          <p className="mt-2 text-xs text-fl-tx2">Start light while you learn the movement: the lightest setting is fine for your first sets. If something hurts (not just effort), stop and swap the exercise.</p>
         </div>
       )}
     </div>

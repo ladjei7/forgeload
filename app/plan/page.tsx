@@ -24,6 +24,7 @@ type PlanEx = { id: string; exercise_name: string; exercise_id: string | null; t
 
 export default function PlanPage() {
   const [plans, setPlans] = useState<Plan[]>([]);
+  const [plansState, setPlansState] = useState<'loading' | 'ready' | 'failed'>('loading'); // "No plan yet" only once the list has loaded
   const [planId, setPlanId] = useState('');
   const [currentId, setCurrentId] = useState('');
   const [days, setDays] = useState<Day[]>([]);
@@ -82,9 +83,10 @@ export default function PlanPage() {
   }
   async function loadPlans(prefer?: string) {
     const t = plansGuard.current.begin();
-    const { data } = await supabase.from('workout_plans').select('id, name, is_active').order('created_at');
-    if (!data || !plansGuard.current.current(t)) return;
-    setPlans(data);
+    const { data, error } = await supabase.from('workout_plans').select('id, name, is_active').order('created_at');
+    if (!plansGuard.current.current(t)) return;
+    if (error || !data) { setPlansState(s => (s === 'ready' ? s : 'failed')); return; } // never shown as "no plan yet"
+    setPlans(data); setPlansState('ready');
     const cur = pickCurrent(data as Plan[], storedPlanId())?.id ?? '';
     setCurrentId(cur);
     const keep = prefer ?? planRef.current;
@@ -317,7 +319,11 @@ export default function PlanPage() {
     <main className={ui.main}>
       <h1 className={ui.h1}>Your plan</h1>
 
-      {plans.length === 0 ? (
+      {plansState === 'loading' && plans.length === 0 ? (
+        <p className={`${ui.sub} mt-5`}>Loading your plans...</p>
+      ) : plansState === 'failed' && plans.length === 0 ? (
+        <p role="alert" className="mt-5 rounded-xl bg-fl-s2 p-3 text-sm text-fl-bad">⚠ Couldn&apos;t load your plans. Check your connection and <button onClick={() => { setPlansState('loading'); void loadPlans(); }} className="underline">try again</button>.</p>
+      ) : plans.length === 0 ? (
         <section className={`${ui.card} mt-5`}>
           <h2 className={ui.h2}>No plan yet</h2>
           <p className={`${ui.sub} mb-4 mt-1`}>Answer a few quick questions and we&apos;ll build one that fits your week. Or start from a template below.</p>
@@ -392,7 +398,7 @@ export default function PlanPage() {
               )}
               {reorderDay === dayId ? (
                 <div className="mt-2">
-                  <ReorderList items={exercises.map(ex => ({ id: ex.id, title: ex.exercise_name, sub: `${ex.target_sets} sets × ${ex.rep_min}-${ex.rep_max} reps` }))}
+                  <ReorderList items={exercises.map(ex => ({ id: ex.id, title: ex.exercise_name, sub: `${ex.target_sets} ${ex.target_sets === 1 ? 'set' : 'sets'} × ${ex.rep_min}-${ex.rep_max} reps` }))}
                     onSave={saveOrder} onDone={() => { setReorderDay(''); void loadExercises(dayId); }} />
                 </div>
               ) : (
@@ -403,7 +409,7 @@ export default function PlanPage() {
                       className="flex w-full items-center gap-3 py-1 text-left">
                       <span className="min-w-0 flex-1">
                         <span className="block font-semibold">{ex.exercise_name}</span>
-                        <span className="block text-sm text-fl-tx2">{ex.target_sets} sets × {ex.rep_min}-{ex.rep_max} reps</span>
+                        <span className="block text-sm text-fl-tx2">{ex.target_sets} {ex.target_sets === 1 ? 'set' : 'sets'} × {ex.rep_min}-{ex.rep_max} reps</span>
                       </span>
                       <span className="shrink-0 text-sm font-semibold text-fl-tx2">{editId === ex.id ? 'Close' : 'Edit'}</span>
                     </button>

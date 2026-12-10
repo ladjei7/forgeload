@@ -53,3 +53,11 @@ node tests/e2e/phase4-history.cjs        # Home and Train targets, Progress, His
 ```
 
 The audit's 40 progression cases run through both Home and Train in `npm test` (tests/auditCases.test.ts).
+
+## Phase 5 (setup instructions, effort check-ins, rest timer, loading vs empty)
+
+```
+node tests/e2e/phase5-guidance.cjs   # seed "control"; plan list loading/failing, one-set wording, How to do it,
+                                     # check-ins (not picked / answered / skipped then rated, grid and Focus), paused
+                                     # timer after its old end time, "+ Add set" size, 320 px and landscape, dark mode
+```
