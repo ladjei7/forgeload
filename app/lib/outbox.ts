@@ -10,6 +10,9 @@
 export type LogPayload = {
   id: string; workout_session_id: string; exercise_name: string; exercise_id: string | null;
   target_sets: number; target_rep_min: number; target_rep_max: number;
+  // One log per exercise OCCURRENCE (block) in the workout (FL-01). Optional: ops queued by older versions lack them,
+  // and they are dropped when the database predates migration 023.
+  plan_exercise_id?: string | null; sort_order?: number | null;
 };
 export type SetPayload = { id: string; exercise_log_id: string; set_number: number; reps: number; weight: number; completed: true; rir?: number | null; set_type?: 'working' | 'warmup' | 'drop' };
 export type Effort = 'easy' | 'manageable' | 'very_hard' | 'unsure';
@@ -79,19 +82,22 @@ export async function flush(ops: Op[], send: (op: Op) => Promise<Outcome>, opts:
 export const forSession = (ops: Op[], sessionId: string) => ops.filter(o => o.sessionId === sessionId);
 export const withoutSession = (ops: Op[], sessionId: string) => ops.filter(o => o.sessionId !== sessionId);
 
-/** What the device knows about a set that the server may not: pending ('local'), rejected ('failed'), or deleted. */
+/**
+ * What the device knows that the server may not: sets pending ('local') or rejected ('failed'), deletions, logs not yet
+ * created, effort answers, deload. Sets carry their plan exercise (block) id; logs are returned whole, never keyed by name.
+ */
 export function overlay(ops: Op[], sessionId: string):
-  { sets: { peId: string; idx: number; payload: SetPayload; failed: boolean }[]; deleted: Set<string>; logIds: Record<string, string>; efforts: Record<string, Effort | null>; deload?: boolean } {
-  const sets: { peId: string; idx: number; payload: SetPayload; failed: boolean }[] = []; const deleted = new Set<string>(); const logIds: Record<string, string> = {};
+  { sets: { peId: string; idx: number; payload: SetPayload; failed: boolean }[]; deleted: Set<string>; logs: LogPayload[]; efforts: Record<string, Effort | null>; deload?: boolean } {
+  const sets: { peId: string; idx: number; payload: SetPayload; failed: boolean }[] = []; const deleted = new Set<string>(); const logs: LogPayload[] = [];
   const efforts: Record<string, Effort | null> = {}; let deload: boolean | undefined;
   for (const o of forSession(ops, sessionId)) {
     if (o.kind === 'set') sets.push({ peId: o.peId, idx: o.idx, payload: o.payload, failed: !!o.failed });
     else if (o.kind === 'del') deleted.add(o.setId);
     else if (o.kind === 'effort') efforts[o.logId] = o.effort;
     else if (o.kind === 'deload') deload = o.isDeload;
-    else logIds[o.payload.exercise_name] = o.payload.id;
+    else logs.push(o.payload);
   }
-  return { sets, deleted, logIds, efforts, deload };
+  return { sets, deleted, logs, efforts, deload };
 }
 
 export const newId = (): string =>

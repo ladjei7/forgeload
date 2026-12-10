@@ -2,9 +2,10 @@ import { workingSet, latestForTarget, defaultRestSeconds, type PrevSet } from '.
 import { recommend, buildProfile, type ExerciseProfile, type Recommendation } from './engine/index.ts';
 import { show, type Unit } from './units.ts';
 import { RULES } from './rules.ts';
+import { historyForBlock, type Occ } from './occurrence.ts';
 
-export type HistEntry = { name: string; exerciseId: string | null; at: string; is_deload?: boolean | null; sets: { set_number: number; reps: number; weight: number; set_type?: string | null; skipped?: boolean | null }[]; prescription?: { sets: number; repMin: number; repMax: number } | null };
-export type PlanExLite = { name: string; exerciseId: string | null; sets: number; repMin: number; repMax: number };
+export type HistEntry = { id?: string | null; sessionId?: string | null; planExerciseId?: string | null; name: string; exerciseId: string | null; at: string; is_deload?: boolean | null; sets: { set_number: number; reps: number; weight: number; set_type?: string | null; skipped?: boolean | null }[]; prescription?: { sets: number; repMin: number; repMax: number } | null };
+export type PlanExLite = { id?: string; name: string; exerciseId: string | null; sets: number; repMin: number; repMax: number };
 export type ExSummary = { name: string; sets: number; repMin: number; repMax: number; last: PrevSet[] | null; lastShown: PrevSet | null; target: Recommendation };
 
 const mineOf = (hist: HistEntry[], ex: { name: string; exerciseId: string | null }) => {
@@ -24,10 +25,14 @@ export function lastSets(hist: HistEntry[], ex: { name: string; exerciseId: stri
  * `profileFor` gives each exercise's profile (equipment, step), defaulting to plain weight x reps.
  */
 export function summarize(plan: PlanExLite[], hist: HistEntry[], unit: Unit = 'lb', profileFor: (p: PlanExLite) => ExerciseProfile = () => buildProfile(null, unit)): ExSummary[] {
+  // Same per-block rule as the workout screen: a lift in the day twice learns each block from its own past block (FL-01).
+  const occs: Occ[] = plan.filter(p => p.id).map(p => ({ id: p.id!, exercise_name: p.name, exercise_id: p.exerciseId }));
+  const asLog = (h: HistEntry) => ({ ...h, id: h.id ?? null, workout_session_id: h.sessionId ?? null, plan_exercise_id: h.planExerciseId ?? null, exercise_name: h.name, exercise_id: h.exerciseId });
   return plan.map(p => {
-    const raw = lastSets(hist, p);
+    const forBlock = (h: HistEntry[]) => p.id ? historyForBlock({ id: p.id, exercise_name: p.name, exercise_id: p.exerciseId }, occs, h.map(asLog)) as unknown as HistEntry[] : h;
+    const raw = lastSets(forBlock(hist), p);
     const last = raw ? raw.map(s => ({ ...s, weight: show(s.weight, unit) })) : null;
-    const sessions = mineOf(hist, p).map(h => ({ at: h.at, isDeload: h.is_deload, prescription: h.prescription ?? null,
+    const sessions = forBlock(mineOf(hist, p)).map(h => ({ at: h.at, isDeload: h.is_deload, prescription: h.prescription ?? null,
       sets: [...h.sets].sort((a, b) => a.set_number - b.set_number).map(x => ({ weight: show(x.weight, unit), reps: x.reps, kind: x.set_type ?? null, skipped: x.skipped ?? null })) }));
     const target = recommend(sessions, { sets: p.sets, repMin: p.repMin, repMax: p.repMax }, profileFor(p));
     return { name: p.name, sets: p.sets, repMin: p.repMin, repMax: p.repMax, last, lastShown: last ? workingSet(last) : null, target };

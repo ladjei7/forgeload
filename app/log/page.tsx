@@ -10,6 +10,8 @@ import { supabase } from '../lib/supabase';
 import { latestForTarget, type PrevSet } from '../lib/progression';
 import { recommend, buildProfile, headline, stepText, type Recommendation, type ExerciseSettings, type PastSession } from '../lib/engine';
 import { toSessions, exerciseKey, type DbLog } from '../lib/engine/fromDb';
+import { pickCheckIns, recentlySwappedIn, SWAP_DAYS, type CheckInReason } from '../lib/effortCheckIns';
+import { loadEvents } from '../lib/events';
 import { resolveEntry, type Entry } from '../lib/setEntry';
 import { DELOAD_UNTIL_KEY, DELOAD_HINT, deloadByDefault, weekEnd } from '../lib/deload';
 import { savePrefs } from '../lib/prefs';
@@ -21,6 +23,8 @@ import { loadScheduleState } from '../lib/scheduleData';
 import { pickCurrent, setCurrentPlan } from '../lib/currentPlan';
 import { localDateString } from '../lib/dates';
 import { newId, overlay, forSession, type Op, type Effort } from '../lib/outbox';
+import { identityOf, occurrenceLogId, assignLogs, placeSets, historyForBlock, prescriptionText, type Unassigned } from '../lib/occurrence';
+import { readWithOccurrenceColumns } from '../lib/schemaCompat';
 import { getUnit, show, toLb, stepFor, longName, label as unitLabel, type Unit } from '../lib/units';
 import { ensureInit, getState, subscribe, addOp, dropSession, syncNow } from '../lib/outboxSync';
 
@@ -36,11 +40,13 @@ const EFFORTS: { id: Effort; title: string; sub: string }[] = [
   { id: 'easy', title: 'Easy', sub: 'I could have done many more reps' },
   { id: 'manageable', title: 'Manageable', sub: 'Challenging but controlled' },
   { id: 'very_hard', title: 'Very hard', sub: 'Close to my limit' },
-  { id: 'unsure', title: 'Not sure', sub: '' },
+  { id: 'unsure', title: 'Not sure', sub: 'I can’t tell yet' },
 ];
 type Rest = { end: number; total: number; paused?: number };
 type Session = { id: string; workout_day_id: string; started_at: string; is_deload?: boolean | null };
 type Prev = { sets: PrevSet[] };
+/** Sets saved in this workout that can't be placed in a block (see lib/occurrence.ts assignLogs). Shown, never hidden. */
+type Orphan = { logId: string; reason: Unassigned['reason']; name: string; rx: string; sets: { id: string; weight: number; reps: number; rir: number | null }[] };
 type Summary = {
   dayName: string; minutes: number; exercises: number; sets: number; volume: number;
   prs: { name: string; now: string; before: string }[];
@@ -48,14 +54,22 @@ type Summary = {
 };
 
 type HistRow = {
+  id?: string;
+  workout_session_id?: string;
+  plan_exercise_id?: string | null;
   exercise_name: string;
   exercise_id: string | null;
+  effort?: string | null;
   workout_sessions: { completed_at: string; is_deload?: boolean | null } | { completed_at: string; is_deload?: boolean | null }[] | null;
   exercise_sets: { set_number: number; reps: number; weight: number; set_type?: string | null; skipped?: boolean | null; rir?: number | null }[] | null;
   target_sets?: number | null; target_rep_min?: number | null; target_rep_max?: number | null;
 };
 
-const LS = { plan: 'fl-plan', rest: 'fl-rest', draft: (id: string) => `fl-draft-${id}`, swaps: (id: string) => `fl-swaps-${id}` };
+const LS = { plan: 'fl-plan', rest: 'fl-rest', draft: (id: string) => `fl-draft-${id}`, swaps: (id: string) => `fl-swaps-${id}`,
+  checkIns: (id: string) => `fl-checkins-${id}`, effortSkips: (id: string) => `fl-effort-skips-${id}`, effortAsked: 'fl-effort-asked' };
+// Effort check-ins: which exercises this workout asks about (fixed for the workout), which were skipped, and when
+// each exercise was last asked on this device (so a skipped question still rotates to other exercises).
+function readJson<T>(key: string, fallback: T): T { try { const v = JSON.parse(lsGet(key) ?? 'null'); return v && typeof v === 'object' ? v as T : fallback; } catch { return fallback; } }
 // A swap-for-today is remembered per session so a reload mid-workout keeps it. The plan itself is not touched unless the user asks.
 type Swap = { name: string; id: string | null; fromName: string; fromId: string | null };
 function readSwaps(sessionId: string | undefined): Record<string, Swap> { if (!sessionId) return {}; try { return JSON.parse(lsGet(LS.swaps(sessionId)) ?? '{}'); } catch { return {}; } }
@@ -81,10 +95,11 @@ export default function LogPage() {
   const [emptyDays, setEmptyDays] = useState<string[]>([]);
   const [exercises, setExercises] = useState<PlanEx[]>([]);
   const [meta, setMeta] = useState<Record<string, { tracking: string; load: string; equipment: string | null; mechanic: string | null; unilateral: boolean; howto: HowToInfo }>>({});
-  const [history, setHistory] = useState<Record<string, PastSession[]>>({}); // by plan exercise name, for the progression engine
+  const [history, setHistory] = useState<Record<string, PastSession[]>>({}); // by plan exercise (block) id, for the progression engine
   const [exSettings, setExSettings] = useState<Record<string, ExerciseSettings>>({}); // by exercise key
   const [settingsOpen, setSettingsOpen] = useState<Record<string, { step: string; rest: string; note?: string } | undefined>>({});
-  const [prev, setPrev] = useState<Record<string, Prev>>({});
+  const [prev, setPrev] = useState<Record<string, Prev>>({}); // by plan exercise (block) id
+  const [orphans, setOrphans] = useState<Orphan[]>([]);
   // Best set ever per exercise (strength estimate, so more reps at the same weight counts too).
   const [bestSet, setBestSet] = useState<Record<string, { weight: number; reps: number; score: number }>>({});
   const [session, setSession] = useState<Session | null>(null);
@@ -102,8 +117,14 @@ export default function LogPage() {
   const [unit] = useState<Unit>(() => getUnit());
   const [askEffort, setAskEffort] = useState(true);
   const [trackRir, setTrackRir] = useState(false);
-  const [efforts, setEfforts] = useState<Record<string, Effort | null>>({}); // by exercise name, this workout
-  const [effortOpen, setEffortOpen] = useState<Record<string, boolean>>({}); // re-opened to change, or skipped (false)
+  const [efforts, setEfforts] = useState<Record<string, Effort | null>>({}); // by plan exercise (block) id, this workout
+  const [effortOpen, setEffortOpen] = useState<Record<string, boolean>>({}); // open to answer or change (by exercise name)
+  // Proactive check-ins: at most two exercises per workout (app/lib/effortCheckIns.ts), by plan exercise id.
+  const [skipsVersion, setSkipsVersion] = useState(0); // bumped when a check-in is skipped (skips live in localStorage)
+  const [lastEffortAt, setLastEffortAt] = useState<Record<string, string>>({}); // by plan exercise name, from past workouts
+  const [histReady, setHistReady] = useState(false);
+  const [prefsReady, setPrefsReady] = useState(false); // the effort setting is known (no picks before it, none when it's off)
+  const [recentSwapIds, setRecentSwapIds] = useState<Set<string> | null>(null);
   // First-workout calibration: after set 1 of a new exercise, adjust the rest of today's sets.
   const [calib, setCalib] = useState<Record<string, { feel: 'light' | 'right' | 'heavy'; weight: number }>>({});
   const [summary, setSummary] = useState<Summary | null>(null);
@@ -174,92 +195,126 @@ export default function LogPage() {
     } catch { setExSettings({}); }
 
     // History for these exercises, from COMPLETED sessions only.
+    setHistReady(false);
     const prevMap: Record<string, Prev> = {};
+    const lastEff: Record<string, string> = {};
     const bestSets: Record<string, { weight: number; reps: number; score: number }> = {};
     if (list.length) {
       // A past log belongs to a plan exercise if it has the same exercise_id (survives renames)
       // or, for older rows without an id, the same name. Different exercises never share history.
       const quoted = list.map(e => `"${e.exercise_name.replace(/"/g, '\\"')}"`).join(',');
       const ids = list.map(e => e.exercise_id).filter(Boolean).join(',');
-      const { data: hist } = await supabase
+      const { data: hist } = await readWithOccurrenceColumns<unknown[]>(cols => supabase
         .from('exercise_logs')
-        .select('exercise_name, exercise_id, target_sets, target_rep_min, target_rep_max, workout_sessions!inner(id, completed_at, is_deload), exercise_sets(set_number, reps, weight, set_type, skipped, rir)')
+        .select(`id, workout_session_id,${cols ? ' plan_exercise_id,' : ''} exercise_name, exercise_id, effort, target_sets, target_rep_min, target_rep_max, workout_sessions!inner(id, completed_at, is_deload), exercise_sets(set_number, reps, weight, set_type, skipped, rir)`)
         .or(ids ? `exercise_name.in.(${quoted}),exercise_id.in.(${ids})` : `exercise_name.in.(${quoted})`)
         .not('workout_sessions.completed_at', 'is', null)
-        .limit(1000);
+        .limit(1000));
       const planById = new Map(list.filter(e => e.exercise_id).map(e => [e.exercise_id as string, e.exercise_name]));
       const planByName = new Map(list.map(e => [e.exercise_name.trim().toLowerCase(), e.exercise_name]));
-      const byName: Record<string, { at: string; is_deload: boolean; sets: HistRow['exercise_sets'] }[]> = {};
-      const logsByName: Record<string, DbLog[]> = {};
+      // Which plan exercise NAME a past log is history for (same rule as before: library id first, then name).
+      const keyOf = (r: HistRow) => (r.exercise_id && planById.get(r.exercise_id)) || planByName.get(r.exercise_name.trim().toLowerCase());
+      const rowsByName: Record<string, HistRow[]> = {};
       for (const r of (hist ?? []) as unknown as HistRow[]) {
-        const key = (r.exercise_id && planById.get(r.exercise_id)) || planByName.get(r.exercise_name.trim().toLowerCase());
+        const key = keyOf(r);
         if (!key) continue;
+        (rowsByName[key] ??= []).push(r);
         const sess = one(r.workout_sessions);
         const at = sess?.completed_at ?? '';
-        const isDeload = !!sess?.is_deload;
-        // "Previous" lines up with today's working sets: warm-ups, drop sets and skipped sets are left out.
-        (byName[key] ??= []).push({ at, is_deload: isDeload, sets: (r.exercise_sets ?? []).filter(s => !s.skipped && s.set_type !== 'warmup' && s.set_type !== 'drop') });
-        (logsByName[key] ??= []).push(r as unknown as DbLog);
-        if (isDeload) continue; // a deload never sets the best to beat
+        if (r.effort && at && at > (lastEff[key] ?? '')) lastEff[key] = at;
+        if (sess?.is_deload) continue; // a deload never sets the best to beat
+        // The best set to beat is about the lift, so every block of it counts.
         for (const s of r.exercise_sets ?? []) if (s.reps > 0 && !s.skipped && s.set_type !== 'warmup' && s.set_type !== 'drop') {
           const w = show(s.weight, getUnit());
           const score = w > 0 ? strength(w, s.reps) : s.reps;
           if (!bestSets[key] || score > bestSets[key].score) bestSets[key] = { weight: w, reps: s.reps, score };
         }
       }
-      for (const [name, entries] of Object.entries(byName)) {
+      // Per BLOCK: a lift done twice today (say 1 x 4-6 and 2 x 8-12) learns each block from its own past block (FL-01).
+      const histByBlock: Record<string, PastSession[]> = {};
+      for (const ex of list) {
+        const mine = historyForBlock(ex, list, rowsByName[ex.exercise_name] ?? []);
+        histByBlock[ex.id] = toSessions(mine as unknown as DbLog[], getUnit());
+        // "Previous" lines up with today's working sets: warm-ups, drop sets and skipped sets are left out.
         // Targets and "previous" build on the last non-deload session, so a deload week never lowers them.
-        const latest = latestForTarget(entries);
-        if (latest) prevMap[name] = { sets: [...(latest.sets ?? [])].sort((a, b) => a.set_number - b.set_number).map(s => ({ reps: s.reps, weight: show(s.weight, getUnit()) })) };
+        const latest = latestForTarget(mine.map(r => ({ at: one(r.workout_sessions)?.completed_at ?? '', is_deload: !!one(r.workout_sessions)?.is_deload,
+          sets: (r.exercise_sets ?? []).filter(x => !x.skipped && x.set_type !== 'warmup' && x.set_type !== 'drop') })));
+        if (latest) prevMap[ex.id] = { sets: [...(latest.sets ?? [])].sort((a, b) => a.set_number - b.set_number).map(x => ({ reps: x.reps, weight: show(x.weight, getUnit()) })) };
       }
-      setHistory(Object.fromEntries(Object.entries(logsByName).map(([k, v]) => [k, toSessions(v, getUnit())])));
+      setHistory(histByBlock);
     } else setHistory({});
+    setLastEffortAt(lastEff);
+    setHistReady(true);
     setPrev(prevMap);
     setBestSet(bestSets);
 
     // Rows: empty rows for the plan, filled in from any sets already saved in this session.
-    const saved: Record<string, Record<number, { id: string; reps: number; weight: number; rir: number | null; set_type?: string | null }>> = {};
+    // Every saved log is matched to the BLOCK it belongs to (lib/occurrence.ts), never by display name: the same lift
+    // can be in a workout twice, each block with its own prescription, sets and effort (FL-01).
+    type SavedSet = { id: string; set_number: number; reps: number; weight: number; rir: number | null; set_type?: string | null };
+    type SavedLogRow = { id: string; exercise_name: string; exercise_id: string | null; plan_exercise_id?: string | null; target_sets: number | null; target_rep_min: number | null; target_rep_max: number | null; effort: Effort | null; exercise_sets: SavedSet[] | null };
+    const saved: Record<string, SavedSet[]> = {};
     const eff: Record<string, Effort | null> = {};
     logIds.current = {};
+    let serverLogs: SavedLogRow[] = [];
+    let unassigned: Unassigned[] = [];
+    let ov: ReturnType<typeof overlay> | null = null;
     if (activeSession) {
-      const { data: logs } = await supabase
-        .from('exercise_logs').select('id, exercise_name, effort, exercise_sets(id, set_number, reps, weight, rir, set_type)')
-        .eq('workout_session_id', activeSession.id);
-      for (const l of (logs ?? []) as unknown as { id: string; exercise_name: string; effort: Effort | null; exercise_sets: { id: string; set_number: number; reps: number; weight: number; rir: number | null; set_type?: string | null }[] | null }[]) {
-        logIds.current[l.exercise_name] = l.id;
-        if (l.effort) eff[l.exercise_name] = l.effort;
-        saved[l.exercise_name] = {};
-        for (const s of l.exercise_sets ?? []) saved[l.exercise_name][s.set_number] = s;
+      const { data: logs } = await readWithOccurrenceColumns<SavedLogRow[]>(cols => supabase
+        .from('exercise_logs').select(`id, exercise_name, exercise_id,${cols ? ' plan_exercise_id,' : ''} target_sets, target_rep_min, target_rep_max, effort, exercise_sets(id, set_number, reps, weight, rir, set_type)`)
+        .eq('workout_session_id', activeSession.id));
+      serverLogs = (logs ?? []) as SavedLogRow[];
+      await ensureInit();
+      ov = overlay(getState().ops, activeSession.id);
+      // Logs created on this device but not on the server yet take part in matching too.
+      const pendingLogs = ov.logs.filter(l => !serverLogs.some(x => x.id === l.id));
+      const pendingCount = (id: string) => ov!.sets.filter(x => x.payload.exercise_log_id === id).length;
+      const assigned = assignLogs(activeSession.id, list, [
+        ...serverLogs.map(l => ({ id: l.id, exercise_name: l.exercise_name, exercise_id: l.exercise_id, plan_exercise_id: l.plan_exercise_id ?? null, setCount: (l.exercise_sets ?? []).length + pendingCount(l.id) })),
+        ...pendingLogs.map(l => ({ id: l.id, exercise_name: l.exercise_name, exercise_id: l.exercise_id, plan_exercise_id: l.plan_exercise_id ?? null, setCount: pendingCount(l.id) })),
+      ]);
+      logIds.current = assigned.byOcc;
+      unassigned = assigned.unassigned;
+      for (const ex of list) {
+        const l = serverLogs.find(x => x.id === assigned.byOcc[ex.id]);
+        if (!l) continue;
+        if (l.effort) eff[ex.id] = l.effort;
+        saved[ex.id] = l.exercise_sets ?? [];
       }
     }
     let drafts: Record<string, { weight: string; reps: string }[]> = {};
     if (activeSession) { try { drafts = JSON.parse(lsGet(LS.draft(activeSession.id)) ?? '{}'); } catch { drafts = {}; } }
     const next: Record<string, SetRow[]> = {};
     for (const ex of list) {
-      const have = saved[ex.exercise_name] ?? {};
-      const count = Math.max(ex.target_sets, ...Object.keys(have).map(Number), 0);
-      next[ex.id] = Array.from({ length: count }, (_, i) => {
-        const s = have[i + 1];
+      // A set goes to the row its number names; duplicates or strays get extra rows. None is hidden or overwritten.
+      next[ex.id] = placeSets(saved[ex.id] ?? [], ex.target_sets).map((s, i) => {
         if (s) return { weight: String(show(s.weight, getUnit())), reps: String(s.reps), done: true, setId: s.id, rir: s.rir != null ? String(s.rir) : '', ...(s.set_type === 'warmup' || s.set_type === 'drop' ? { kind: s.set_type } : {}) };
         const d = drafts[ex.id]?.[i];
         return { weight: d?.weight ?? '', reps: d?.reps ?? '', done: false };
       });
     }
     // Anything stored on this device but not yet on the server wins over what the server returned.
-    if (activeSession) {
-      await ensureInit();
-      const o = overlay(getState().ops, activeSession.id);
-      for (const [name, id] of Object.entries(o.logIds)) if (!logIds.current[name]) logIds.current[name] = id;
+    if (activeSession && ov) {
+      const o = ov;
       for (const list of Object.values(next)) list.forEach((r, i) => { if (r.setId && o.deleted.has(r.setId)) list[i] = { ...r, done: false, setId: undefined, state: undefined }; });
       for (const p of o.sets) {
         const list = next[p.peId]; if (!list) continue;
-        while (list.length <= p.idx) list.push({ weight: '', reps: '', done: false });
-        list[p.idx] = { weight: String(show(p.payload.weight, getUnit())), reps: String(p.payload.reps), done: true, setId: p.payload.id, state: p.failed ? 'failed' : 'local', rir: p.payload.rir != null ? String(p.payload.rir) : '', ...(p.payload.set_type === 'warmup' || p.payload.set_type === 'drop' ? { kind: p.payload.set_type } : {}) };
+        // The same set may already be on a row (synced earlier, edited since): update that row, don't add a second.
+        const at = list.findIndex(r => r.setId === p.payload.id);
+        const idx = at >= 0 ? at : p.idx;
+        while (list.length <= idx) list.push({ weight: '', reps: '', done: false });
+        list[idx] = { weight: String(show(p.payload.weight, getUnit())), reps: String(p.payload.reps), done: true, setId: p.payload.id, state: p.failed ? 'failed' : 'local', rir: p.payload.rir != null ? String(p.payload.rir) : '', ...(p.payload.set_type === 'warmup' || p.payload.set_type === 'drop' ? { kind: p.payload.set_type } : {}) };
       }
-      // Effort answers still waiting to sync.
-      const nameById = Object.fromEntries(Object.entries({ ...logIds.current, ...o.logIds }).map(([n, id]) => [id, n]));
-      for (const [logId, e] of Object.entries(o.efforts)) if (nameById[logId]) eff[nameById[logId]] = e;
+      // Effort answers still waiting to sync, by the block their log belongs to.
+      const blockByLog = Object.fromEntries(Object.entries(logIds.current).map(([pe, id]) => [id, pe]));
+      for (const [logId, e] of Object.entries(o.efforts)) if (blockByLog[logId]) eff[blockByLog[logId]] = e;
     }
+    // Saved sets that can't be placed in a block are still shown (and counted), never dropped.
+    setOrphans(unassigned.map(u => {
+      const l = serverLogs.find(x => x.id === u.logId);
+      return l ? { logId: l.id, reason: u.reason, name: l.exercise_name, rx: prescriptionText(l.target_sets, l.target_rep_min, l.target_rep_max),
+        sets: [...(l.exercise_sets ?? [])].filter(x => !ov?.deleted.has(x.id)).sort((a, b) => a.set_number - b.set_number || a.id.localeCompare(b.id)).map(x => ({ id: x.id, weight: show(x.weight, getUnit()), reps: x.reps, rir: x.rir })) } : null;
+    }).filter((x): x is Orphan => !!x && x.sets.length > 0));
     setEfforts(eff);
     setRows(next);
   }, []);
@@ -309,6 +364,7 @@ export default function LogPage() {
         ]);
         const p = prefs as { ask_effort: boolean | null; track_rir: boolean | null; deload_until?: string | null } | null;
         if (p) { setAskEffort(p.ask_effort !== false); setTrackRir(p.track_rir === true); }
+        setPrefsReady(true);
         // "Rest of this week as deload" lives on the account (any device); this device keeps a copy for offline.
         if (p && p.deload_until !== undefined) {
           lsSet(DELOAD_UNTIL_KEY, p.deload_until);
@@ -346,6 +402,7 @@ export default function LogPage() {
       } catch {
         setError('Could not load your workout. Check your connection and refresh.');
       } finally {
+        setPrefsReady(true);
         setLoading(false);
       }
     })();
@@ -411,24 +468,75 @@ export default function LogPage() {
   })), [exercises, meta, unit, exSettings]);
   const targets = useMemo(() => {
     const t: Record<string, Recommendation> = {};
-    for (const ex of exercises) t[ex.id] = recommend(history[ex.exercise_name] ?? [], { sets: ex.target_sets, repMin: ex.rep_min, repMax: ex.rep_max }, profiles[ex.id]);
+    for (const ex of exercises) t[ex.id] = recommend(history[ex.id] ?? [], { sets: ex.target_sets, repMin: ex.rep_min, repMax: ex.rep_max }, profiles[ex.id]);
     return t;
   }, [exercises, history, profiles]);
+
+  // Effort check-ins. Recent plan swaps come from the behavior log (best effort: none if it can't load).
+  useEffect(() => { void loadEvents(SWAP_DAYS).then(ev => setRecentSwapIds(recentlySwappedIn(ev))); }, []);
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- skipsVersion re-reads storage after a skip
+  const effortSkips = useMemo(() => (session ? readJson<Record<string, boolean>>(LS.effortSkips(session.id), {}) : {}), [session, skipsVersion]);
+  // Picked once per workout from data before today, then fixed (a reload or a swap keeps the same picks).
+  const checkInPlan = useMemo(() => {
+    if (!session || !prefsReady || !askEffort || !histReady || recentSwapIds === null || !exercises.length) return { map: {} as Record<string, CheckInReason>, fresh: false };
+    const stored = readJson<Record<string, CheckInReason> | null>(LS.checkIns(session.id), null);
+    if (stored) return { map: stored, fresh: false };
+    const asked = readJson<Record<string, string>>(LS.effortAsked, {});
+    const sw = readSwaps(session.id);
+    const latest = (a?: string, b?: string) => (a && b ? (a > b ? a : b) : a || b || null);
+    const picks = pickCheckIns(session.id, exercises.map(ex => ({
+      id: ex.id, key: exerciseKey(ex), rx: { sets: ex.target_sets, repMin: ex.rep_min, repMax: ex.rep_max },
+      history: history[ex.id] ?? [], lastAskedAt: latest(lastEffortAt[ex.exercise_name], asked[exerciseKey(ex)]),
+      swapped: !!sw[ex.id] || (!!ex.exercise_id && recentSwapIds.has(ex.exercise_id)),
+    })));
+    return { map: Object.fromEntries(picks.map(p => [p.id, p.reason])) as Record<string, CheckInReason>, fresh: true };
+  }, [session, prefsReady, askEffort, histReady, recentSwapIds, exercises, history, lastEffortAt]);
+  const checkIns = checkInPlan.map;
+  // Remember the picks for this workout, and when each exercise was last asked (so the rotation moves on even if skipped).
+  useEffect(() => {
+    if (!session || !checkInPlan.fresh) return;
+    const asked = readJson<Record<string, string>>(LS.effortAsked, {});
+    const at = new Date().toISOString();
+    for (const ex of exercises) if (checkInPlan.map[ex.id]) asked[exerciseKey(ex)] = at;
+    lsSet(LS.checkIns(session.id), JSON.stringify(checkInPlan.map));
+    lsSet(LS.effortAsked, JSON.stringify(asked));
+  }, [session, checkInPlan, exercises]);
+  /** This exercise is finished and its check-in question is waiting (on, picked, not answered, not skipped). */
+  const effortPending = (ex: PlanEx, rs: SetRow[] = rows[ex.id] ?? []) =>
+    askEffort && !!session && !!checkIns[ex.id] && rs.length > 0 && rs.every(r => r.done) && !efforts[ex.id] && !effortSkips[ex.id];
 
   const restLeft = rest ? (rest.paused ?? Math.max(0, Math.ceil((rest.end - now) / 1000))) : 0;
   const elapsed = session ? Math.max(0, Math.floor((now - Date.parse(session.started_at)) / 1000)) : 0;
   const clock = (sec: number) => (sec >= 3600 ? `${Math.floor(sec / 3600)}:${String(Math.floor((sec % 3600) / 60)).padStart(2, '0')}:${String(sec % 60).padStart(2, '0')}` : mmss(sec));
   const doneCount = Object.values(rows).flat().filter(r => r.done).length;
+  const orphanSetCount = orphans.reduce((n, o) => n + o.sets.length, 0);
+  // A lift that appears more than once today is labeled by block ("block 2 of 2"), on screen and for screen readers.
+  const blockOf = useMemo(() => {
+    const out: Record<string, { n: number; of: number }> = {};
+    const groups = new Map<string, string[]>();
+    for (const e of exercises) groups.set(identityOf(e), [...(groups.get(identityOf(e)) ?? []), e.id]);
+    for (const ids of groups.values()) if (ids.length > 1) ids.forEach((id, i) => { out[id] = { n: i + 1, of: ids.length }; });
+    return out;
+  }, [exercises]);
+  const exLabel = (ex: PlanEx) => blockOf[ex.id] ? `${ex.exercise_name}, block ${blockOf[ex.id].n} of ${blockOf[ex.id].of}` : ex.exercise_name;
   const dayName = days.find(d => d.id === dayId)?.day_name ?? '';
 
   // ---------- actions ----------
 
   /** After a set, keep the next one on screen above the rest timer: the next row, or the next exercise's first row. */
-  function bringNextIntoView(ex: PlanEx, i: number) {
+  function bringNextIntoView(ex: PlanEx, i: number, afterQuestion = false) {
     const rs = rowsRef.current[ex.id] ?? [];
+    // (rowsRef can lag one render behind: the set just logged, i, counts as done.)
+    if (!afterQuestion && askEffort && checkIns[ex.id] && rs.length > 0 && rs.every((r, k) => k === i || r.done) && !efforts[ex.id] && !effortSkips[ex.id]) {
+      // The check-in sits right under the last set: keep it in view (rest keeps running). In Focus mode, stay on this exercise.
+      if (focus) setFocusId(ex.id);
+      setTimeout(() => document.getElementById(`effort-${ex.id}`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }), 200);
+      return;
+    }
     const nextHere = rs.findIndex((r, k) => k > i && !r.done);
     const idx = exercises.findIndex(e => e.id === ex.id);
     const nextEx = nextHere >= 0 ? null : exercises.slice(idx + 1).find(e => (rowsRef.current[e.id] ?? []).some(r => !r.done));
+    if (afterQuestion && focus) setFocusId('');
     const id = focus ? 'focus-entry' : nextHere >= 0 ? `set-${ex.id}-${nextHere}` : nextEx ? `set-${nextEx.id}-${(rowsRef.current[nextEx.id] ?? []).findIndex(r => !r.done)}` : '';
     if (!id) return;
     setTimeout(() => document.getElementById(id)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }), 120);
@@ -522,15 +630,20 @@ export default function LogPage() {
     if (on && !deload) toggleDeload(true);
   }
 
-  /** The log id for this exercise in this workout. New ones are created on the device and queued. */
+  /**
+   * The log for this BLOCK in this workout: one per exercise occurrence, never shared by two blocks of the same lift
+   * (FL-01). Its id is derived from (workout, block, exercise), so every device computes the same one; it snapshots
+   * this block's own name, library id, prescription and position. Created on the device and queued.
+   */
   function logIdFor(ex: PlanEx): string {
-    const have = logIds.current[ex.exercise_name];
+    const have = logIds.current[ex.id];
     if (have) return have;
-    const id = newId();
-    logIds.current[ex.exercise_name] = id;
+    const id = occurrenceLogId(session!.id, ex.id, identityOf(ex));
+    logIds.current[ex.id] = id;
     addOp({ opId: newId(), kind: 'log', sessionId: session!.id, at: clockNow(), payload: {
       id, workout_session_id: session!.id, exercise_name: ex.exercise_name, exercise_id: ex.exercise_id,
       target_sets: ex.target_sets, target_rep_min: ex.rep_min, target_rep_max: ex.rep_max,
+      plan_exercise_id: ex.id, sort_order: Math.max(0, exercises.findIndex(e => e.id === ex.id)),
     } });
     return id;
   }
@@ -560,7 +673,7 @@ export default function LogPage() {
   /** What this set would be logged as. Numbers not typed come from today's target (or last time) and count as suggestions. */
   function entryFor(ex: PlanEx, i: number, row: SetRow): Entry {
     const t = targets[ex.id];
-    const p = prev[ex.exercise_name]?.sets[i] ?? prev[ex.exercise_name]?.sets.at(-1);
+    const p = prev[ex.id]?.sets[i] ?? prev[ex.id]?.sets.at(-1);
     const tReps = t?.repsBySet?.at(i) ?? t?.repsBySet?.at(-1);
     return resolveEntry({ typedWeight: row.weight, typedReps: row.reps, targetWeight: t?.weight ?? null, targetReps: tReps ?? null,
       prevWeight: t?.weight == null ? p?.weight ?? null : null, prevReps: t?.action === 'review' ? p?.reps ?? null : null, emptyWeightIsZero: profiles[ex.id]?.load !== 'external' });
@@ -611,11 +724,19 @@ export default function LogPage() {
     if (!session) return;
     const logId = logIdFor(ex);
     addOp({ opId: newId(), kind: 'effort', sessionId: session.id, at: clockNow(), logId, effort: e });
-    setEfforts(m => ({ ...m, [ex.exercise_name]: e }));
-    setEffortOpen(m => ({ ...m, [ex.exercise_name]: false }));
+    const wasPending = effortPending(ex);
+    setEfforts(m => ({ ...m, [ex.id]: e }));
+    setEffortOpen(m => ({ ...m, [ex.id]: false }));
     // The finished card folds to one line, which moves the page up: bring the next exercise back on screen.
-    bringNextIntoView(ex, (rowsRef.current[ex.id] ?? []).length - 1);
+    if (wasPending) bringNextIntoView(ex, (rowsRef.current[ex.id] ?? []).length - 1, true);
     void syncNow();
+  }
+  function skipEffort(ex: PlanEx) {
+    const wasPending = effortPending(ex);
+    setEffortOpen(m => ({ ...m, [ex.id]: false }));
+    if (!session || !wasPending) return;
+    lsSet(LS.effortSkips(session.id), JSON.stringify({ ...effortSkips, [ex.id]: true })); setSkipsVersion(v => v + 1);
+    bringNextIntoView(ex, (rowsRef.current[ex.id] ?? []).length - 1, true);
   }
 
   function addSet(ex: PlanEx) {
@@ -648,7 +769,7 @@ export default function LogPage() {
 
   async function finishWorkout() {
     if (!session) return;
-    if (doneCount === 0) {
+    if (doneCount === 0 && orphanSetCount === 0) {
       if (confirm('No sets are logged. Discard this workout?')) await discardWorkout();
       return;
     }
@@ -668,22 +789,27 @@ export default function LogPage() {
       return;
     }
     // Summary. Volume is plain weight x reps; it is not a measure of strength or muscle gain.
-    let sets = 0, volume = 0, exCount = 0;
+    let sets = 0, volume = 0;
     const prs: Summary['prs'] = [];
     const fmtSet = (w: number, r: number) => (w > 0 ? `${w} ${unitLabel(unit)} × ${r}` : `${r} reps`);
-    for (const ex of exercises) {
-      const done = (rows[ex.id] ?? []).filter(r => r.done);
-      if (!done.length) continue;
-      exCount++; sets += done.length;
-      let top: { weight: number; reps: number; score: number } | null = null;
-      for (const r of done) {
-        const w = parseFloat(r.weight) || 0, n = parseInt(r.reps, 10) || 0;
-        volume += w * n;
-        const score = w > 0 ? strength(w, n) : n;
-        if (!top || score > top.score) top = { weight: w, reps: n, score };
-      }
-      const before = bestSet[ex.exercise_name];
-      if (!deload && top && before && top.score > before.score) prs.push({ name: ex.exercise_name, now: fmtSet(top.weight, top.reps), before: fmtSet(before.weight, before.reps) });
+    // Every saved set counts exactly once (by set id): sets in blocks, plus any shown under "Also saved in this workout".
+    // A lift done in two blocks is ONE exercise with one best set to compare (FL-01).
+    const counted = new Set<string>();
+    const lifts = new Map<string, { name: string; top: { weight: number; reps: number; score: number } | null }>();
+    const add = (key: string, name: string, w: number, n: number, setId?: string) => {
+      if (setId) { if (counted.has(setId)) return; counted.add(setId); }
+      sets++; volume += w * n;
+      const lift = lifts.get(key) ?? { name, top: null }; lifts.set(key, lift);
+      const score = w > 0 ? strength(w, n) : n;
+      if (!lift.top || score > lift.top.score) lift.top = { weight: w, reps: n, score };
+    };
+    for (const ex of exercises) for (const r of (rows[ex.id] ?? []).filter(r => r.done)) add(identityOf(ex), ex.exercise_name, parseFloat(r.weight) || 0, parseInt(r.reps, 10) || 0, r.setId);
+    for (const o of orphans) for (const x of o.sets) add(identityOf({ exercise_id: null, exercise_name: o.name }), o.name, x.weight, x.reps, x.id);
+    const exCount = lifts.size;
+    for (const [key, lift] of lifts) {
+      const ex = exercises.find(e => identityOf(e) === key);
+      const before = ex ? bestSet[ex.exercise_name] : undefined;
+      if (!deload && lift.top && before && lift.top.score > before.score) prs.push({ name: lift.name, now: fmtSet(lift.top.weight, lift.top.reps), before: fmtSet(before.weight, before.reps) });
     }
     const firstTime = Object.keys(bestSet).length === 0;
     const minutes = Math.max(1, Math.round((Date.now() - new Date(session.started_at).getTime()) / 60000));
@@ -696,27 +822,36 @@ export default function LogPage() {
   // ---------- render ----------
 
   const allRows = Object.values(rows).flat();
-  const totalSets = allRows.length, doneSets = allRows.filter(r => r.done).length;
+  // Sets that couldn't be placed in a block are saved sets too: they count, so the total matches the record.
+  const orphanSets = orphans.reduce((n, o) => n + o.sets.length, 0);
+  const totalSets = allRows.length + orphanSets, doneSets = allRows.filter(r => r.done).length + orphanSets;
   const currentEx = session ? exercises.find(e => (rows[e.id] ?? []).some(r => !r.done))?.id : undefined;
 
   const card = 'rounded-2xl bg-fl-s1 border border-fl-line p-4';
   // Typed numbers: bright and semi-bold. Suggested numbers (placeholders): dimmer and regular weight, still readable.
   const inputCls = 'h-12 w-full min-w-0 rounded-xl border border-fl-field bg-fl-bg text-center text-xl font-semibold tabular-nums text-fl-tx outline-none placeholder:font-normal placeholder:text-fl-tx2/75 focus:border-fl-acc focus-visible:ring-2 focus-visible:ring-fl-acc/50 disabled:opacity-40';
 
-  /** After the first and last exercise: one optional tap about how hard it felt. Never blocks anything. */
+  /**
+   * Effort, in plain words (not reps in reserve). Asked by itself only for this workout's check-ins (at most two),
+   * once the exercise is finished; any exercise can be rated by hand. Optional, never blocks logging or the rest timer.
+   */
   const effortBlock = (ex: PlanEx, rs: SetRow[]) => {
-    if (!askEffort || !session || !rs.length || !rs.every(r => r.done)) return null;
-    if (ex.id !== exercises[0]?.id && ex.id !== exercises[exercises.length - 1]?.id) return null;
-    const chosen = efforts[ex.exercise_name];
-    const open = effortOpen[ex.exercise_name];
+    if (!session || !rs.length) return null;
+    const complete = rs.every(r => r.done);
+    const doneAny = rs.some(r => r.done);
+    const chosen = efforts[ex.id];
+    const open = effortOpen[ex.id];
+    const pending = effortPending(ex, rs);
     if (chosen && !open) return (
-      <p className="mt-3 text-sm text-fl-tx2">Felt: <span className="font-semibold text-fl-tx">{EFFORTS.find(e => e.id === chosen)?.title}</span>
-        <button onClick={() => setEffortOpen(m => ({ ...m, [ex.exercise_name]: true }))} className="ml-2 underline underline-offset-2">Change</button></p>
+      <p className="mt-2 flex items-center text-sm text-fl-tx2">Felt: <span className="ml-1 font-semibold text-fl-tx">{EFFORTS.find(e => e.id === chosen)?.title}</span>
+        <button onClick={() => setEffortOpen(m => ({ ...m, [ex.id]: true }))} className="-my-2 ml-1 h-11 min-w-11 px-2 underline underline-offset-2">Change</button></p>
     );
-    if (!chosen && open === false) return null; // skipped
-    return (
-      <div className="mt-3 rounded-xl bg-fl-s2 p-3" role="group" aria-label={`How challenging was ${ex.exercise_name}?`}>
-        <p className="mb-2 font-semibold">How challenging was that?</p>
+    if (open || pending) return (
+      <div id={`effort-${ex.id}`} className="mt-3 scroll-mb-[150px] rounded-xl bg-fl-s2 p-3" role="group" aria-label={`How challenging was ${exLabel(ex)}?`}>
+        <div className="mb-2 flex items-baseline justify-between gap-2">
+          <p className="font-semibold">How challenging was that?</p>
+          <span className="shrink-0 text-xs text-fl-tx2">Optional</span>
+        </div>
         <div className="grid grid-cols-2 gap-2">
           {EFFORTS.map(e => (
             <button key={e.id} onClick={() => answerEffort(ex, e.id)} aria-pressed={chosen === e.id}
@@ -725,15 +860,18 @@ export default function LogPage() {
             </button>
           ))}
         </div>
-        <button onClick={() => setEffortOpen(m => ({ ...m, [ex.exercise_name]: false }))} className="mt-2 h-10 text-sm text-fl-tx2 underline-offset-2 hover:underline">Skip</button>
+        <button onClick={() => skipEffort(ex)} className="mt-1 h-11 text-sm text-fl-tx2 underline-offset-2 hover:underline">{chosen ? 'Keep my answer' : pending ? 'Not now' : 'Cancel'}</button>
       </div>
     );
+    // Rate by hand: any exercise with a logged set (in Focus mode, only once it's finished, to keep logging clean).
+    if (!doneAny || (focus && !complete)) return null;
+    return <button onClick={() => setEffortOpen(m => ({ ...m, [ex.id]: true }))} className="-mb-2 mt-1 h-11 text-sm text-fl-tx2 underline underline-offset-2">Rate effort</button>;
   };
   /** One tap after the first set of a brand-new exercise; prefills the remaining sets. */
   const calibBlock = (ex: PlanEx, rs: SetRow[], bw: boolean) => {
     const t = targets[ex.id];
     if (!session || bw || t?.action !== 'start' || rs.length < 2 || !rs[0].done) return null;
-    const done = calib[ex.exercise_name];
+    const done = calib[ex.id];
     if (done) return rs.some(r => !r.done) ? (
       <p role="status" className="mt-3 text-sm text-fl-tx2">Next sets: <span className="font-semibold text-fl-tx">{done.weight} {unitLabel(unit)}</span>. Next time&apos;s target comes from what you lift today.</p>
     ) : null;
@@ -744,10 +882,10 @@ export default function LogPage() {
     const pick = (feel: 'light' | 'right' | 'heavy') => {
       const nw = Math.round((feel === 'light' ? w + delta : feel === 'heavy' ? Math.max(0, w - delta) : w) * 10) / 10;
       rs.forEach((r, i) => { if (i > 0 && !r.done && (r.weight === '' || r.weight === rs[0].weight)) setRow(ex.id, i, { weight: String(nw) }); });
-      setCalib(m => ({ ...m, [ex.exercise_name]: { feel, weight: nw } }));
+      setCalib(m => ({ ...m, [ex.id]: { feel, weight: nw } }));
     };
     return (
-      <div className="mt-3 rounded-xl bg-fl-s2 p-3" role="group" aria-label={`How did the first set of ${ex.exercise_name} feel?`}>
+      <div className="mt-3 rounded-xl bg-fl-s2 p-3" role="group" aria-label={`How did the first set of ${exLabel(ex)} feel?`}>
         <p className="font-semibold">How did that first set feel?</p>
         <p className="mb-2 text-xs text-fl-tx2">We&apos;ll set the weight for your next sets.</p>
         <div className="grid grid-cols-3 gap-2">
@@ -904,7 +1042,7 @@ export default function LogPage() {
       {exercises.map(ex => {
         if (focus && session && ex.id !== (focusId || currentEx || exercises[exercises.length - 1].id)) return null;
         const t = targets[ex.id];
-        const p = prev[ex.exercise_name];
+        const p = prev[ex.id];
         const rs = rows[ex.id] ?? [];
         const m = meta[ex.exercise_id ?? ''];
         const pf = profiles[ex.id];
@@ -918,20 +1056,20 @@ export default function LogPage() {
           assisted ? 'Weight is the assistance' : '', m?.unilateral ? 'Reps are per side' : ''].filter(Boolean).join(' · ');
         const so = settingsOpen[ex.id];
         // A finished exercise folds to one line (sets + Show) once its effort question is answered or not asked.
-        const folded = !!session && !focus && rs.length > 0 && rs.every(r => r.done && r.state !== 'failed') && (!askEffort || efforts[ex.exercise_name] !== undefined) && !openDone[ex.id];
+        const folded = !!session && !focus && rs.length > 0 && rs.every(r => r.done && r.state !== 'failed') && !effortPending(ex, rs) && !effortOpen[ex.id] && !openDone[ex.id];
         return (
-          <section key={ex.id} aria-label={ex.exercise_name} className={`${card} mb-3 ${currentEx === ex.id ? '!border-fl-field' : ''} ${folded ? '!py-3' : ''}`}>
+          <section key={ex.id} aria-label={exLabel(ex)} className={`${card} mb-3 ${currentEx === ex.id ? '!border-fl-field' : ''} ${folded ? '!py-3' : ''}`}>
             <div className="flex items-baseline justify-between gap-2">
               <h2 className="min-w-0 text-lg font-bold leading-snug">{folded && <span className="mr-1 text-fl-ok" aria-hidden="true">✓</span>}{ex.exercise_name}</h2>
               {session && rs.length > 0 && <span className="shrink-0 text-xs tabular-nums text-fl-tx2">{rs.filter(r => r.done).length}/{rs.length}</span>}
             </div>
             {folded ? (
               <div className="flex items-center justify-between gap-2 text-sm text-fl-tx2">
-                <span className="truncate tabular-nums">{rs.map(r => `${r.weight}×${r.reps}`).join(', ')}</span>
+                <span className="truncate tabular-nums">{rs.map(r => `${r.weight}×${r.reps}`).join(', ')}{efforts[ex.id] ? ` · ${EFFORTS.find(e => e.id === efforts[ex.id])?.title}` : ''}</span>
                 <button onClick={() => setOpenDone(o => ({ ...o, [ex.id]: true }))} aria-expanded="false" className="-my-1.5 h-11 min-w-11 shrink-0 px-2 text-xs font-semibold underline underline-offset-2">Show</button>
               </div>
             ) : <>
-            <div className="text-xs text-fl-tx2">{ex.target_sets} sets · {ex.rep_min}-{ex.rep_max} {secs ? 'seconds' : 'reps'}{loadNote ? ` · ${loadNote}` : ''}</div>
+            <div className="text-xs text-fl-tx2">{blockOf[ex.id] && <span className="mr-1.5 rounded-full border border-fl-field px-1.5 py-px font-semibold text-fl-tx">Block {blockOf[ex.id].n} of {blockOf[ex.id].of}</span>}{prescriptionText(ex.target_sets, ex.rep_min, ex.rep_max, secs ? 'seconds' : 'reps')}{loadNote ? ` · ${loadNote}` : ''}</div>
             <div className="flex flex-wrap items-center gap-x-4">
               <HowTo key={ex.exercise_id ?? ex.exercise_name} name={ex.exercise_name} exerciseId={ex.exercise_id} info={ex.exercise_id ? (m?.howto ?? undefined) : null} compact />
               {session && !rs.some(r => r.done) && swapFor !== ex.id && <button onClick={() => { setSwapFor(ex.id); setSwapName(''); setSwapId(''); }} aria-label="Swap exercise" className="-my-1 h-11 min-w-11 px-2 text-sm text-fl-tx2 underline-offset-2 hover:underline">Swap</button>}
@@ -1024,12 +1162,12 @@ export default function LogPage() {
                       </div>
                       <div className="grid grid-cols-2 gap-3">
                         <label className="text-xs uppercase tracking-wide text-fl-tx2">{wLabel}
-                          <input aria-label={`${ex.exercise_name} set ${ai + 1} weight in ${longName(unit)}`} inputMode="decimal" value={r.weight}
+                          <input aria-label={`${exLabel(ex)} set ${ai + 1} weight in ${longName(unit)}`} inputMode="decimal" value={r.weight}
                             placeholder={bw && !t.weight && !pv?.weight ? 'BW' : t.weight !== null ? String(t.weight) : pv ? String(pv.weight) : ''}
                             onChange={e => setRow(ex.id, ai, { weight: clean(e.target.value) })} className={`${inputCls} mt-1 !h-14 !text-3xl`} />
                         </label>
                         <label className="text-xs uppercase tracking-wide text-fl-tx2">{rLabel}
-                          <input aria-label={`${ex.exercise_name} set ${ai + 1} ${secs ? 'seconds' : 'reps'}`} inputMode="numeric" value={r.reps}
+                          <input aria-label={`${exLabel(ex)} set ${ai + 1} ${secs ? 'seconds' : 'reps'}`} inputMode="numeric" value={r.reps}
                             placeholder={tRep(ai) || (pv && t.action === 'review' ? String(pv.reps) : '')}
                             onChange={e => setRow(ex.id, ai, { reps: e.target.value.replace(/\D/g, '') })} className={`${inputCls} mt-1 !h-14 !text-3xl`} />
                         </label>
@@ -1037,7 +1175,7 @@ export default function LogPage() {
                       {trackRir && (
                         <label className="mt-3 flex items-center justify-between gap-3 text-sm text-fl-tx2">
                           <span>RIR <span className="text-xs">(optional, 0 = none left)</span></span>
-                          <input aria-label={`${ex.exercise_name} set ${ai + 1} reps in reserve`} inputMode="numeric" value={r.rir ?? ''} placeholder="-"
+                          <input aria-label={`${exLabel(ex)} set ${ai + 1} reps in reserve`} inputMode="numeric" value={r.rir ?? ''} placeholder="-"
                             onChange={e => setRow(ex.id, ai, { rir: e.target.value.replace(/\D/g, '').slice(0, 2) })} className={`${inputCls} !h-12 !w-20`} />
                         </label>
                       )}
@@ -1086,14 +1224,14 @@ export default function LogPage() {
                     <span className="truncate text-center text-sm tabular-nums text-fl-tx2">{pv ? `${pv.weight}×${pv.reps}` : '-'}</span>
                   )}
                   <input
-                    aria-label={`${ex.exercise_name} set ${i + 1} weight in ${longName(unit)}`}
+                    aria-label={`${exLabel(ex)} set ${i + 1} weight in ${longName(unit)}`}
                     inputMode="decimal" disabled={!session} value={r.weight}
                     placeholder={bw && !t.weight && !pv?.weight ? 'BW' : t.weight !== null ? String(t.weight) : pv ? String(pv.weight) : ''}
                     onChange={e => setRow(ex.id, i, { weight: clean(e.target.value) })}
                     className={`${inputCls} ${r.done ? 'border-fl-ok/60 bg-fl-ok/10' : active ? '!border-fl-tx2 bg-fl-s1' : 'border-fl-line placeholder:!text-fl-tx2/50'}`}
                   />
                   <input
-                    aria-label={`${ex.exercise_name} set ${i + 1} ${secs ? 'seconds' : 'reps'}`}
+                    aria-label={`${exLabel(ex)} set ${i + 1} ${secs ? 'seconds' : 'reps'}`}
                     inputMode="numeric" disabled={!session} value={r.reps}
                     placeholder={tRep(i) || (pv && t.action === 'review' ? String(pv.reps) : '')}
                     onChange={e => setRow(ex.id, i, { reps: e.target.value.replace(/\D/g, '') })}
@@ -1109,7 +1247,7 @@ export default function LogPage() {
                   ? (r.rir ? <p className="mt-1 text-right text-xs text-fl-tx2">RIR {r.rir}</p> : null)
                   : (
                     <label className="mt-1 flex items-center justify-end gap-2 text-xs text-fl-tx2">RIR
-                      <input aria-label={`${ex.exercise_name} set ${i + 1} reps in reserve`} inputMode="numeric" value={r.rir ?? ''} placeholder="-"
+                      <input aria-label={`${exLabel(ex)} set ${i + 1} reps in reserve`} inputMode="numeric" value={r.rir ?? ''} placeholder="-"
                         onChange={e => setRow(ex.id, i, { rir: e.target.value.replace(/\D/g, '').slice(0, 2) })} className={`${inputCls} !h-10 !w-16`} />
                     </label>
                   ))}
@@ -1138,6 +1276,28 @@ export default function LogPage() {
           </section>
         );
       })}
+
+      {session && orphans.length > 0 && (
+        // Sets saved in this workout that can't be placed in one of today's blocks. Shown and counted, never hidden or guessed.
+        <section aria-label="Also saved in this workout" className={`${card} mb-3`}>
+          <h2 className="text-lg font-bold">Also saved in this workout</h2>
+          {orphans.map(o => (
+            <div key={o.logId} className="mt-3 border-t border-fl-line pt-3">
+              <p className="font-semibold">{o.name}{o.rx && <span className="ml-1.5 text-xs font-normal text-fl-tx2">{o.rx}</span>}</p>
+              <p className="mt-0.5 text-xs text-fl-tx2">{o.reason === 'ambiguous'
+                ? 'Saved before an app update, when repeats of one exercise shared a record. Forgeload can’t tell which block these belong to, so they are shown here instead of guessing.'
+                : o.reason === 'earlier' ? 'Saved earlier in this workout, before an app update.'
+                : 'From an exercise that is no longer in this workout (swapped or removed).'} They are in your history and exports.</p>
+              <ul className="mt-2 flex flex-wrap gap-1.5" aria-label={`${o.name} sets`}>
+                {o.sets.map((x, i) => (
+                  <li key={x.id} className="rounded-lg bg-fl-s2 px-2.5 py-1 text-sm tabular-nums"><span className="sr-only">Set {i + 1}: </span>
+                    {x.weight > 0 ? `${x.weight} ${unitLabel(unit)} × ${x.reps}` : `${x.reps} reps`}{x.rir != null && <span className="ml-1 text-xs text-fl-tx2">RIR {x.rir}</span>}</li>
+                ))}
+              </ul>
+            </div>
+          ))}
+        </section>
+      )}
 
       {session && (
         <button onClick={() => { if (confirm('Discard this workout and everything logged in it?')) discardWorkout(); }} className="mt-2 w-full py-3 text-sm text-fl-bad">Discard workout</button>

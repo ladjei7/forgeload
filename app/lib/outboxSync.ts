@@ -1,7 +1,10 @@
 // Browser side of the outbox: one shared queue per signed-in user, persisted in localStorage,
 // synced to Supabase in order. Any screen can subscribe to show sync state.
 import { supabase } from './supabase';
-import { load, save, enqueue, flush, classify, type Op, type Outcome } from './outbox';
+import { load, save, enqueue, flush, classify, type Op, type Outcome, type LogPayload } from './outbox';
+import { isMissingOccurrenceColumn } from './schemaCompat';
+
+let occurrenceColumnsMissing = false;
 
 type State = { ops: Op[]; syncing: boolean; online: boolean; storageOk: boolean; userId: string };
 let st: State = { ops: [], syncing: false, online: true, storageOk: true, userId: '' };
@@ -39,7 +42,16 @@ export function dropSession(sessionId: string) { st = { ...st, ops: st.ops.filte
 async function send(op: Op): Promise<Outcome> {
   if (typeof navigator !== 'undefined' && navigator.onLine === false) return 'transient';
   if (op.kind === 'log') {
-    const { error, status } = await supabase.from('exercise_logs').upsert(op.payload, { onConflict: 'id' });
+    // Before migration 023 the occurrence columns don't exist: send the log without them rather than fail it
+    // (and every set behind it). The log id itself already identifies the occurrence.
+    let payload: LogPayload = op.payload;
+    if (occurrenceColumnsMissing) { const { plan_exercise_id: _p, sort_order: _o, ...rest } = payload; void _p; void _o; payload = rest; }
+    let { error, status } = await supabase.from('exercise_logs').upsert(payload, { onConflict: 'id' });
+    if (error && isMissingOccurrenceColumn(error)) {
+      occurrenceColumnsMissing = true;
+      const { plan_exercise_id: _p, sort_order: _o, ...rest } = payload; void _p; void _o;
+      ({ error, status } = await supabase.from('exercise_logs').upsert(rest, { onConflict: 'id' }));
+    }
     const r = classify(error, status);
     if (r === 'ok' && op.payload.exercise_id) supabase.rpc('touch_exercise', { ex: op.payload.exercise_id }).then(() => {}, () => {});
     return r;

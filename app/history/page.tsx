@@ -5,8 +5,11 @@ import Link from 'next/link';
 import { ui } from '../components/ui';
 import { getUnit, show, label, type Unit } from '../lib/units';
 import { parseLocalDate } from '../lib/dates';
+import { readWithOccurrenceColumns } from '../lib/schemaCompat';
+import { prescriptionText } from '../lib/occurrence';
 
 type SetData = {
+  id: string;
   set_number: number;
   reps: number;
   weight: number;
@@ -15,6 +18,8 @@ type SetData = {
 
 type ExerciseLog = {
   id: string;
+  plan_exercise_id?: string | null;
+  sort_order?: number | null;
   exercise_name: string;
   target_sets: number;
   target_rep_min: number;
@@ -39,7 +44,7 @@ export default function HistoryPage() {
   useEffect(() => {
     let alive = true;
     (async () => {
-      const { data } = await supabase
+      const { data } = await readWithOccurrenceColumns<Session[]>(cols => supabase
         .from('workout_sessions')
         .select(`
           id,
@@ -48,12 +53,15 @@ export default function HistoryPage() {
           is_deload,
           workout_days ( day_name ),
           exercise_logs (
-            id,
+            id,${cols ? `
+            plan_exercise_id,
+            sort_order,` : ''}
             exercise_name,
             target_sets,
             target_rep_min,
             target_rep_max,
             exercise_sets (
+              id,
               set_number,
               reps,
               weight,
@@ -63,7 +71,10 @@ export default function HistoryPage() {
         `)
         .not('completed_at', 'is', null)
         .order('completed_at', { ascending: false })
-        .limit(20);
+        .limit(20));
+      // Each logged block in workout order (logs saved before blocks were recorded keep the order they came in).
+      for (const s of data ?? []) s.exercise_logs = [...(s.exercise_logs ?? [])].map((l, i) => ({ l, i }))
+        .sort((a, b) => (a.l.sort_order ?? 1e9) - (b.l.sort_order ?? 1e9) || a.i - b.i).map(x => x.l);
       if (!alive) return;
       if (data) setSessions(data as unknown as Session[]);
       setLoading(false);
@@ -83,10 +94,11 @@ export default function HistoryPage() {
   }
 
   // Compare with the most recent earlier session that included the same exercise (not just the session before).
-  function previousVolume(sessionIndex: number, name: string) {
+  // A lift done in two blocks compares each block with the same block last time (FL-01), when that's known.
+  function previousVolume(sessionIndex: number, log: ExerciseLog) {
     for (const older of sessions.slice(sessionIndex + 1)) {
       if (older.is_deload) continue; // compare with real training, not a planned light week
-      const l = older.exercise_logs.find(x => x.exercise_name === name);
+      const l = (log.plan_exercise_id && older.exercise_logs.find(x => x.plan_exercise_id === log.plan_exercise_id)) || older.exercise_logs.find(x => x.exercise_name === log.exercise_name);
       if (l && l.exercise_sets.length) return totalVolume(l.exercise_sets);
     }
     return null;
@@ -126,12 +138,13 @@ export default function HistoryPage() {
               <ul className="mt-3 divide-y divide-fl-line border-t border-fl-line">
                 {session.exercise_logs.map(log => {
                   const volume = totalVolume(log.exercise_sets);
-                  const trend = session.is_deload ? null : getTrend(volume, previousVolume(sessionIndex, log.exercise_name));
-                  const sorted = [...log.exercise_sets].sort((a, b) => a.set_number - b.set_number);
+                  const trend = session.is_deload ? null : getTrend(volume, previousVolume(sessionIndex, log));
+                  const sorted = [...log.exercise_sets].sort((a, b) => a.set_number - b.set_number || a.id.localeCompare(b.id));
+                  const rx = prescriptionText(log.target_sets, log.target_rep_min, log.target_rep_max);
                   return (
                     <li key={log.id} className="py-3">
                       <div className="flex items-baseline justify-between gap-3">
-                        <h3 className="min-w-0 font-semibold">{log.exercise_name}</h3>
+                        <h3 className="min-w-0 font-semibold">{log.exercise_name}{rx && <span className="ml-1.5 text-xs font-normal text-fl-tx2">{rx}</span>}</h3>
                         <span className="flex shrink-0 items-baseline gap-1.5 text-xs tabular-nums text-fl-tx2">
                           {trend && <span className={`text-base font-bold ${TREND[trend].cls}`} title={TREND[trend].label}>
                             <span aria-hidden="true">{trend}</span><span className="sr-only">{TREND[trend].label}</span></span>}
@@ -140,9 +153,9 @@ export default function HistoryPage() {
                       </div>
                       {sorted.length > 0 ? (
                         <ul className="mt-2 flex flex-wrap gap-1.5" aria-label={`${log.exercise_name} sets`}>
-                          {sorted.map(set => (
-                            <li key={set.set_number} className="rounded-lg bg-fl-s2 px-2.5 py-1 text-sm tabular-nums">
-                              <span className="sr-only">Set {set.set_number}: </span>
+                          {sorted.map((set, i) => (
+                            <li key={set.id} className="rounded-lg bg-fl-s2 px-2.5 py-1 text-sm tabular-nums">
+                              <span className="sr-only">Set {i + 1}: </span>
                               {set.weight > 0 ? <>{show(set.weight, unit)} {label(unit)} × {set.reps}</> : <>{set.reps} reps</>}
                               {set.rir != null && <span className="ml-1 text-xs text-fl-tx2">RIR {set.rir}</span>}
                             </li>
