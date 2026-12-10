@@ -50,6 +50,39 @@ function seed(name) {
   }
 }
 seed(process.env.SEED || 'fl01');
+// Phase 4: a long history. u1 has 501 finished workouts with 1,001 Bench Press logs (stored oldest first, so any
+// "first N rows" read sees only old ones); the newest is 205 x 10,10,10. Plus an assisted pull-up that needed MORE
+// help (40 -> 60 lb at 8 reps) and a plank going 30 -> 40 seconds.
+function seedLong() {
+  seed('control');
+  for (const t of Object.keys(db)) db[t] = db[t].filter(r => r.user_id !== 'u1' || t === 'exercises' || t === 'user_training_prefs' || t === 'workout_plans');
+  db.exercises.push({ id: 'ex-bench', name: 'Bench Press', user_id: null, tracking_type: 'weight_reps', equipment: 'Barbell', mechanic: 'compound', load_convention: 'total' },
+    { id: 'ex-apu', name: 'Assisted Pull-up', user_id: null, tracking_type: 'assisted_reps', equipment: 'Machine', mechanic: 'compound', load_convention: 'assistance' },
+    { id: 'ex-plank', name: 'Plank', user_id: null, tracking_type: 'duration', equipment: 'Bodyweight', mechanic: 'isolation', load_convention: null });
+  db.workout_days.push({ id: 'd1', plan_id: 'p1', day_name: 'Long A', sort_order: 0, user_id: 'u1' });
+  [['Bench Press', 'ex-bench', 3, 8, 10], ['Assisted Pull-up', 'ex-apu', 2, 8, 10], ['Plank', 'ex-plank', 2, 20, 45]].forEach(([n, id, sets, a, b], i) =>
+    db.plan_exercises.push({ id: `pe${i + 1}`, workout_day_id: 'd1', exercise_name: n, exercise_id: id, target_sets: sets, rep_min: a, rep_max: b, sort_order: i, user_id: 'u1' }));
+  const t0 = Date.now() - 864e5 - 500 * 864e5 * 0.8; // the newest workout was yesterday
+  let logN = 0;
+  for (let k = 0; k < 501; k++) {
+    const sid = `sess-${String(k).padStart(4, '0')}`, at = new Date(t0 + k * 864e5 * 0.8).toISOString();
+    db.workout_sessions.push({ id: sid, workout_day_id: 'd1', session_date: at.slice(0, 10), started_at: at, completed_at: at, created_at: at, is_deload: false, day_name: 'Long A', notes: null, user_id: 'u1' });
+    const w = k === 500 ? 205 : 100 + Math.floor(k / 10);
+    for (let j = 0; j < (k === 500 ? 1 : 2); j++) { // two Bench logs per workout (1,001 in all)
+      const lid = `log-${String(logN++).padStart(5, '0')}`;
+      db.exercise_logs.push({ id: lid, workout_session_id: sid, exercise_name: 'Bench Press', exercise_id: 'ex-bench', target_sets: 3, target_rep_min: 8, target_rep_max: 10, effort: null, user_id: 'u1' });
+      [10, 10, 10].forEach((r, n) => db.exercise_sets.push({ id: `${lid}-s${n}`, exercise_log_id: lid, set_number: n + 1, reps: r, weight: w, rir: null, set_type: 'working', skipped: false, completed: true, user_id: 'u1' }));
+    }
+    if (k >= 498) { // last three workouts: pull-up 40 -> 60 -> 60 lb assistance; plank 30 -> 35 -> 40 s
+      const ap = `log-apu-${k}`, pl = `log-pl-${k}`;
+      db.exercise_logs.push({ id: ap, workout_session_id: sid, exercise_name: 'Assisted Pull-up', exercise_id: 'ex-apu', target_sets: 2, target_rep_min: 8, target_rep_max: 10, effort: null, user_id: 'u1' });
+      db.exercise_sets.push({ id: ap + '-s', exercise_log_id: ap, set_number: 1, reps: 8, weight: k === 498 ? 40 : 60, rir: null, set_type: 'working', skipped: false, completed: true, user_id: 'u1' });
+      db.exercise_logs.push({ id: pl, workout_session_id: sid, exercise_name: 'Plank', exercise_id: 'ex-plank', target_sets: 2, target_rep_min: 20, target_rep_max: 45, effort: null, user_id: 'u1' });
+      db.exercise_sets.push({ id: pl + '-s', exercise_log_id: pl, set_number: 1, reps: 30 + (k - 498) * 5, weight: 0, rir: null, set_type: 'working', skipped: false, completed: true, user_id: 'u1' });
+    }
+  }
+}
+const reqLog = []; // GET paths and their query, for checking how much each screen reads
 function seedTwo() {
   seed('control');
   for (const t of Object.keys(db)) db[t] = db[t].filter(r => r.user_id !== 'u1' || t === 'exercises');
@@ -111,13 +144,31 @@ function test(val, op) { // op like "eq.x", "in.(a,b)", "is.null", "not.is.null"
   else if (fn === 'is') r = lit(raw) === null ? val === null || val === undefined : val === lit(raw);
   else if (fn === 'in') r = splitList(decodeURIComponent(raw).replace(/^\(|\)$/g, '')).map(lit).some(x => eqv(val, x));
   else if (fn === 'gte') r = val >= lit(raw); else if (fn === 'lte') r = val <= lit(raw); else if (fn === 'gt') r = val > lit(raw); else if (fn === 'lt') r = val < lit(raw);
-  else if (fn === 'ilike') r = new RegExp('^' + lit(raw).replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/%/g, '.*') + '$', 'i').test(String(val ?? ''));
+  else if (fn === 'ilike') { // PostgREST: * or % any text, _ one character; a backslash makes the next character literal
+    const pat = String(lit(raw)); let re = '';
+    for (let i = 0; i < pat.length; i++) { const c = pat[i]; if (c === '\\' && i + 1 < pat.length) { re += pat[++i].replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); continue; } re += c === '*' || c === '%' ? '.*' : c === '_' ? '.' : c.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
+    r = new RegExp('^' + re + '$', 'i').test(String(val ?? ''));
+  }
   else r = true;
   return neg ? !r : r;
 }
+// or=(a.eq.1,and(b.is.null,c.ilike."x")) : nested and/or groups, quoted values may contain commas.
+function splitTop(s) { const out = []; let cur = '', q = false, depth = 0; for (let i = 0; i < s.length; i++) { const ch = s[i];
+  if (ch === '\\' && q) { cur += ch + (s[++i] ?? ''); continue; }
+  if (ch === '"') { q = !q; cur += ch; continue; } if (!q && ch === '(') depth++; if (!q && ch === ')') depth--;
+  if (ch === ',' && !q && depth === 0) { out.push(cur); cur = ''; continue; } cur += ch; } if (cur) out.push(cur); return out; }
+function boolExpr(row, kind, inner) {
+  const parts = splitTop(inner).map(p => {
+    const m = p.match(/^(and|or)\((.*)\)$/s); if (m) return boolExpr(row, m[1], m[2]);
+    const d = p.indexOf('.'); const rest = p.slice(d + 1); const k = rest.indexOf('.');
+    let v = rest.slice(k + 1); if (/^".*"$/s.test(v)) v = v.slice(1, -1).replace(/\\(.)/gs, '$1'); // PostgREST unquoting
+    return test(row[p.slice(0, d)], rest.slice(0, k) + '.' + (v === 'null' ? 'null' : JSON.stringify(v).slice(1, -1) === v ? v : v));
+  });
+  return kind === 'and' ? parts.every(Boolean) : parts.some(Boolean);
+}
 function rowMatches(table, row, filters) {
   for (const [k, op] of filters) {
-    if (k === 'or') { const parts = splitList(decodeURIComponent(op).replace(/^\(|\)$/g, '')); if (!parts.some(p => { const d = p.indexOf('.'); return test(row[p.slice(0, d)], p.slice(d + 1)); })) return false; continue; }
+    if (k === 'or' || k === 'and') { if (!boolExpr(row, k, decodeURIComponent(op).replace(/^\(|\)$/g, ''))) return false; continue; }
     if (k.includes('.')) { const [rel, col] = k.split('.'); const pr = PARENT[table]?.[rel]; if (pr) { const p = db[pr[0]].find(x => x.id === row[pr[1]]); if (!p || !test(p[col] ?? null, op)) return false; } continue; }
     if (!test(row[k] ?? null, op)) return false;
   }
@@ -139,11 +190,12 @@ http.createServer((req, res) => {
     const send = (code, obj, extra = {}) => { res.writeHead(code, { ...h, ...extra }); res.end(obj === undefined ? '' : JSON.stringify(obj)); };
     if (u.pathname === '/__dump') return send(200, db);
     if (u.pathname === '/__delay') { delays.push({ table: u.searchParams.get('table'), method: u.searchParams.get('method'), ms: +(u.searchParams.get('ms') || 1500), times: +(u.searchParams.get('times') || 1), skip: +(u.searchParams.get('skip') || 0) }); return send(200, delays); }
-    if (u.pathname === '/__failnext') { fails.push({ table: u.searchParams.get('table'), method: u.searchParams.get('method'), times: +(u.searchParams.get('times') || 1), skip: +(u.searchParams.get('skip') || 0), after: u.searchParams.get('after') === '1' }); return send(200, fails); }
+    if (u.pathname === '/__failnext') { fails.push({ table: u.searchParams.get('table'), method: u.searchParams.get('method'), times: +(u.searchParams.get('times') || 1), skip: +(u.searchParams.get('skip') || 0), after: u.searchParams.get('after') === '1', status: +(u.searchParams.get('status') || 0) }); return send(200, fails); }
     if (u.pathname === '/__rpc') return send(200, rpcCalls);
+    if (u.pathname === '/__reqs') { if (req.method === 'DELETE') { reqLog.length = 0; return send(200, []); } return send(200, reqLog); }
     if (u.pathname === '/__fail') { failWrites = u.searchParams.get('on') === '1'; return send(200, { failWrites }); }
     if (failWrites && u.pathname.startsWith('/rest/v1/') && ['POST', 'PATCH', 'DELETE'].includes(req.method) && !u.pathname.includes('/rpc/')) return send(503, { message: 'Service Unavailable' });
-    if (u.pathname === '/__reset') { const sd = u.searchParams.get('seed') || 'fl01'; if (sd === 'two') seedTwo(); else seed(sd); pushCalls.length = 0; delays = []; fails = []; rpcCalls.length = 0; return send(200, { ok: true }); }
+    if (u.pathname === '/__reset') { const sd = u.searchParams.get('seed') || 'fl01'; if (sd === 'two') seedTwo(); else if (sd === 'long') seedLong(); else seed(sd); reqLog.length = 0; pushCalls.length = 0; delays = []; fails = []; rpcCalls.length = 0; return send(200, { ok: true }); }
     UID = uidFrom(req.headers.authorization) || 'anon';
     if (u.pathname === '/__push') return send(200, pushCalls);
     if (u.pathname.startsWith('/auth/v1/token')) {
@@ -208,7 +260,7 @@ function handle(req, res, u, body, send, fail) {
     // fail.after: the write happens, then the response is lost (a dropped connection after commit).
     if (fail && !fail.after) {
       if (/\/rpc\/(create_plan|set_current_plan)$/.test(u.pathname)) rpcCalls.push({ uid: UID, name: u.pathname.split('/').pop(), a: JSON.parse(body || '{}'), outcome: 'failed before saving' });
-      return send(503, { message: 'Service Unavailable (injected)' });
+      return send(fail.status || 503, { message: `Injected failure (${fail.status || 503})` }); // 503 GETs are retried by the client; use status=500 to fail a read outright
     }
     if (fail && fail.after) { send = () => { res.destroy(); }; send.lost = true; }
     if (u.pathname.startsWith('/rest/v1/rpc/') && rpc(u.pathname.split('/').pop(), JSON.parse(body || '{}'), send)) return;
@@ -232,11 +284,18 @@ function handle(req, res, u, body, send, fail) {
     }
     try {
       if (req.method === 'GET' || req.method === 'HEAD') {
+        reqLog.push({ table, limit: u.searchParams.get('limit'), offset: u.searchParams.get('offset'), order: u.searchParams.get('order'), or: u.searchParams.get('or') });
         if (process.env.NO_OCC_COLS && /exercise_logs\s*\([^)]*(plan_exercise_id|sort_order)/.test(u.searchParams.get('select') || '')) return send(400, { code: '42703', message: 'column exercise_logs_1.plan_exercise_id does not exist' });
         let rows = db[table].filter(r => r.user_id === UID || (r.user_id === null && table === 'exercises')).filter(r => rowMatches(table, r, filters));
-        let shaped = rows.map(r => shape(table, r, fields));
+        const rawOf = new Map(); // shaped row -> stored row: a column needn't be selected to order by it
+        let shaped = rows.map(r => { const x = shape(table, r, fields); rawOf.set(x, r); return x; });
         for (const f of fields) if (f.rel && f.inner) shaped = shaped.filter(r => Array.isArray(r[f.rel]) ? r[f.rel].length && (f.fields.every(ff => !ff.rel || !ff.inner || r[f.rel].some(c => Array.isArray(c[ff.rel]) ? c[ff.rel].length : c[ff.rel]))) : r[f.rel]);
-        const ord = u.searchParams.get('order'); if (ord) { const [col, dir] = ord.split('.'); shaped.sort((a, b) => ((a[col] ?? '') < (b[col] ?? '') ? -1 : (a[col] ?? '') > (b[col] ?? '') ? 1 : 0) * (dir === 'desc' ? -1 : 1)); }
+        const ord = u.searchParams.get('order');
+        if (ord) { // "a.desc,rel(col).asc": several columns, and a column of a to-one parent
+          const keys = ord.split(',').map(t => { const m = t.match(/^(\w+)\((\w+)\)\.?(\w*)/); if (m) return { rel: m[1], col: m[2], dir: m[3] }; const [col, dir] = t.split('.'); return { col, dir }; });
+          const val = (r, k) => { const raw = rawOf.get(r) ?? r; if (!k.rel) return raw[k.col] ?? ''; const pr = PARENT[table]?.[k.rel]; const p = pr ? db[pr[0]].find(x => x.id === raw[pr[1]]) : null; return p?.[k.col] ?? ''; };
+          shaped.sort((a, b) => { for (const k of keys) { const x = val(a, k), y = val(b, k); if (x < y) return k.dir === 'desc' ? 1 : -1; if (x > y) return k.dir === 'desc' ? -1 : 1; } return 0; });
+        }
         const total = shaped.length;
         const off = +(u.searchParams.get('offset') || 0); const lim = u.searchParams.get('limit'); if (off || lim) shaped = shaped.slice(off, lim ? off + +lim : undefined);
         if (req.method === 'HEAD' || /count=exact/.test(prefer) && req.method === 'HEAD') { res.writeHead(200, { ...h, 'Content-Range': `0-${Math.max(0, total - 1)}/${total}` }); return res.end(); }

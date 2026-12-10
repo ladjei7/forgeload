@@ -44,7 +44,7 @@ test('bodyweight exercises are tracked by reps', () => {
     S('a', '2026-11-02T18:00:00', [['Pull Up', [[0, 6], [0, 5]]]]),
     S('b', '2026-11-04T18:00:00', [['Pull Up', [[0, 8]]]]),
   ]);
-  assert.equal(lifts[0].kind, 'reps');
+  assert.equal(lifts[0].kind, 'bodyweight');
   assert.deepEqual(lifts[0].points.map(p => p.value), [6, 8]);
   assert.equal(setLabel(lifts[0].best), '8 reps');
 });
@@ -124,4 +124,53 @@ test('weight increases are marked on the chart and credited, even when the estim
   assert.deepEqual(d.points.map(p => [p.deload, p.weightUp]), [[false, false], [true, false], [false, true]]);
   const [e] = liftProgress([W('1', '2026-11-02T18:00:00', 100, [12, 12]), W('2', '2026-11-09T18:00:00', 80, [8, 8], true), W('3', '2026-11-16T18:00:00', 100, [12, 12])]);
   assert.equal(e.points[2].weightUp, false); // back at 100 after an 80 deload is not "moving up"
+});
+
+// ---- Phase 4: each lift measured its own way (FL-04, FL-12) ----
+test('assisted pull-up: needing MORE assistance is never a record or progress (40 -> 60 lb at 8 reps)', () => {
+  const lifts = liftProgress([
+    S('a', '2026-11-02T18:00:00', [['Assisted Pull-up', [[40, 8]], 'apu']]),
+    S('b', '2026-11-05T18:00:00', [['Assisted Pull-up', [[60, 8]], 'apu']]),
+  ], id => (id === 'apu' ? 'assisted_reps' : null));
+  const l = lifts[0];
+  assert.equal(l.kind, 'assisted');
+  assert.deepEqual(l.points.map(p => p.record), [false, false]);
+  assert.equal(improvement(l), null);
+  assert.equal(setLabel(l.best, 'lb', l.kind), '40 lb assist × 8');
+  const better = liftProgress([S('a', '2026-11-02T18:00:00', [['Assisted Pull-up', [[60, 8]], 'apu']]), S('b', '2026-11-05T18:00:00', [['Assisted Pull-up', [[40, 8]], 'apu']])], () => 'assisted_reps')[0];
+  assert.deepEqual(better.points.map(p => p.record), [false, true]);
+  assert.equal(improvement(better), '20 lb less assistance');
+});
+
+test('plank 30 -> 40 seconds reads +10 seconds, never reps', () => {
+  const l = liftProgress([S('a', '2026-11-02T18:00:00', [['Plank', [[0, 30]], 'plank']]), S('b', '2026-11-05T18:00:00', [['Plank', [[0, 40]], 'plank']])], () => 'duration')[0];
+  assert.equal(l.kind, 'time');
+  assert.equal(improvement(l), '+10 seconds');
+  assert.equal(setLabel(l.best, 'lb', l.kind), '40 s');
+  assert.deepEqual(l.points.map(p => p.record), [false, true]);
+});
+
+test('added weight and weighted holds: heavier first, then more reps or seconds', () => {
+  const dips = liftProgress([S('a', '2026-11-02T18:00:00', [['Weighted Dip', [[25, 8]], 'dip']]), S('b', '2026-11-05T18:00:00', [['Weighted Dip', [[35, 6]], 'dip']])], () => 'added_weight_reps')[0];
+  assert.equal(dips.kind, 'added'); assert.equal(improvement(dips), '+10 lb added'); assert.equal(setLabel(dips.best, 'lb', dips.kind), '+35 lb × 6');
+  const hold = liftProgress([S('a', '2026-11-02T18:00:00', [['Farmer Hold', [[50, 40]], 'fh']]), S('b', '2026-11-05T18:00:00', [['Farmer Hold', [[50, 45]], 'fh']])], () => 'weight_duration')[0];
+  assert.equal(hold.kind, 'loaded_time'); assert.equal(improvement(hold), '+5 seconds'); assert.equal(setLabel(hold.best, 'lb', hold.kind), '50 lb × 45 s');
+});
+
+test('drop sets never count for records (same sets as Train and the workout summary)', () => {
+  const l = liftProgress([{ id: 'a', completed_at: '2026-11-02T18:00:00', exercise_logs: [{ exercise_name: 'Curl', exercise_sets: [{ weight: 30, reps: 10 }, { weight: 40, reps: 12, set_type: 'drop' }] }] }])[0];
+  assert.deepEqual([l.best.weight, l.best.reps], [30, 10]);
+});
+
+test('501 workouts: the newest still counts toward this month, the streak and records', () => {
+  const now = new Date('2026-12-10T12:00:00');
+  const sessions: PSession[] = [];
+  for (let i = 0; i < 501; i++) sessions.push(S(`s${i}`, new Date(+new Date('2025-06-01T12:00:00') + i * 0.9 * 864e5).toISOString(), [['Bench', [[100 + (i === 500 ? 50 : 0), 8]]]]));
+  sessions.push(S('newest', '2026-12-09T18:00:00', [['Bench', [[200, 8]]]]));
+  const lifts = liftProgress(sessions);
+  const sum = summary(sessions, lifts, now);
+  assert.equal(sum.workouts, 502);
+  assert.ok(sum.thisMonth >= 1);
+  assert.ok(lifts[0].points.at(-1)!.record);
+  assert.equal(lifts[0].best.weight, 200);
 });

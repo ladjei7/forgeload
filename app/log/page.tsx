@@ -7,9 +7,12 @@ import { Icon } from '../components/ui';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { supabase } from '../lib/supabase';
-import { latestForTarget, type PrevSet } from '../lib/progression';
-import { recommend, buildProfile, headline, stepText, type Recommendation, type ExerciseSettings, type PastSession } from '../lib/engine';
-import { toSessions, exerciseKey, type DbLog } from '../lib/engine/fromDb';
+import { type PrevSet } from '../lib/progression';
+import { recommend, buildProfile, headline, stepText, stepProblem, type Recommendation, type ExerciseSettings, type PastSession } from '../lib/engine';
+import { loadLiveHistory, loadBestRows } from '../lib/historyQuery';
+import { liveHistory, bestSoFar, sameExercise, historyUnavailable, type Best } from '../lib/liveHistory';
+import { measureOf, bestOf, better, setText, countsForRecords } from '../lib/measure';
+import { exerciseKey } from '../lib/engine/fromDb';
 import { pickCheckIns, recentlySwappedIn, SWAP_DAYS, type CheckInReason } from '../lib/effortCheckIns';
 import { loadEvents } from '../lib/events';
 import { resolveEntry, type Entry } from '../lib/setEntry';
@@ -17,14 +20,13 @@ import { DELOAD_HINT, deloadByDefault, weekEnd } from '../lib/deload';
 import { getOwn, setOwn, ACCOUNT } from '../lib/deviceStore';
 import { savePrefs } from '../lib/prefs';
 import { scheduleRestAlert, cancelRestAlert, beepOn, beep, unlockAudio, deviceRegistered, restAlertsOn } from '../lib/push';
-import { strength } from '../lib/progressStats';
 import { nextDayId } from '../lib/rotation';
 import { chooseNext, localDate } from '../lib/schedule';
 import { loadScheduleState } from '../lib/scheduleData';
 import { pickCurrent, setCurrentPlan } from '../lib/currentPlan';
 import { localDateString } from '../lib/dates';
 import { newId, overlay, forSession, type Op, type Effort } from '../lib/outbox';
-import { identityOf, occurrenceLogId, assignLogs, placeSets, historyForBlock, prescriptionText, type Unassigned } from '../lib/occurrence';
+import { identityOf, occurrenceLogId, assignLogs, placeSets, prescriptionText, type Unassigned } from '../lib/occurrence';
 import { readWithOccurrenceColumns } from '../lib/schemaCompat';
 import { getUnit, show, toLb, stepFor, longName, label as unitLabel, type Unit } from '../lib/units';
 import { ensureInit, getState, subscribe, addOp, dropSession, syncNow } from '../lib/outboxSync';
@@ -54,17 +56,6 @@ type Summary = {
   firstTime: boolean;
 };
 
-type HistRow = {
-  id?: string;
-  workout_session_id?: string;
-  plan_exercise_id?: string | null;
-  exercise_name: string;
-  exercise_id: string | null;
-  effort?: string | null;
-  workout_sessions: { completed_at: string; is_deload?: boolean | null } | { completed_at: string; is_deload?: boolean | null }[] | null;
-  exercise_sets: { set_number: number; reps: number; weight: number; set_type?: string | null; skipped?: boolean | null; rir?: number | null }[] | null;
-  target_sets?: number | null; target_rep_min?: number | null; target_rep_max?: number | null;
-};
 
 // Account data on this device, filed under the signed-in person (lib/deviceStore.ts). Only Focus mode ('fl-log-mode') is a
 // device preference shared by everyone on this browser.
@@ -104,7 +95,8 @@ export default function LogPage() {
   const [prev, setPrev] = useState<Record<string, Prev>>({}); // by plan exercise (block) id
   const [orphans, setOrphans] = useState<Orphan[]>([]);
   // Best set ever per exercise (strength estimate, so more reps at the same weight counts too).
-  const [bestSet, setBestSet] = useState<Record<string, { weight: number; reps: number; score: number }>>({});
+  const [bestSet, setBestSet] = useState<Record<string, Best>>({}); // by exercise identity, stored pounds
+  const [histFailed, setHistFailed] = useState(false); // past workouts couldn't be read: no targets, and say so
   const [session, setSession] = useState<Session | null>(null);
   const [rows, setRows] = useState<Record<string, SetRow[]>>({});
   const [starting, setStarting] = useState(false);
@@ -124,7 +116,7 @@ export default function LogPage() {
   const [effortOpen, setEffortOpen] = useState<Record<string, boolean>>({}); // open to answer or change (by exercise name)
   // Proactive check-ins: at most two exercises per workout (app/lib/effortCheckIns.ts), by plan exercise id.
   const [skipsVersion, setSkipsVersion] = useState(0); // bumped when a check-in is skipped (skips live in localStorage)
-  const [lastEffortAt, setLastEffortAt] = useState<Record<string, string>>({}); // by plan exercise name, from past workouts
+  const [lastEffortAt, setLastEffortAt] = useState<Record<string, string>>({}); // by plan exercise (block) id, from past workouts
   const [histReady, setHistReady] = useState(false);
   const [prefsReady, setPrefsReady] = useState(false); // the effort setting is known (no picks before it, none when it's off)
   const [recentSwapIds, setRecentSwapIds] = useState<Set<string> | null>(null);
@@ -184,6 +176,7 @@ export default function LogPage() {
     setExercises(list);
 
     // How each exercise is logged (bodyweight, per-hand weights). Missing info = normal weight x reps.
+    let trackingById: Record<string, string> = {};
     const metaIds = list.map(e => e.exercise_id).filter(Boolean) as string[];
     if (metaIds.length) {
       const { data: mdata } = await supabase.from('exercises').select('id, tracking_type, load_convention, instructions, muscle_group, equipment, mechanic, is_unilateral').in('id', metaIds);
@@ -192,6 +185,7 @@ export default function LogPage() {
       for (const r of (mdata ?? []) as { id: string; tracking_type: string; load_convention: string; instructions: string | null; muscle_group: string | null; equipment: string | null; mechanic: string | null; is_unilateral: boolean | null }[])
         m[r.id] = { tracking: r.tracking_type, load: r.load_convention, equipment: r.equipment, mechanic: r.mechanic, unilateral: !!r.is_unilateral, howto: { instructions: r.instructions, muscle: r.muscle_group, equipment: r.equipment } };
       setMeta(m);
+      trackingById = Object.fromEntries(Object.entries(m).map(([k, v]) => [k, v.tracking]));
     } else setMeta({});
 
     // This person's own step and rest per exercise. Optional: if the table isn't there yet, defaults apply.
@@ -204,60 +198,29 @@ export default function LogPage() {
       setExSettings(out);
     } catch { setExSettings({}); }
 
-    // History for these exercises, from COMPLETED sessions only.
+    // History for these exercises, from COMPLETED sessions only: the same newest-first path as Home (lib/liveHistory).
     setHistReady(false);
     const prevMap: Record<string, Prev> = {};
-    const lastEff: Record<string, string> = {};
-    const bestSets: Record<string, { weight: number; reps: number; score: number }> = {};
+    let lastEff: Record<string, string> = {};
+    let bests: Record<string, Best> = {};
+    let failed = false;
     if (list.length) {
-      // A past log belongs to a plan exercise if it has the same exercise_id (survives renames)
-      // or, for older rows without an id, the same name. Different exercises never share history.
-      const quoted = list.map(e => `"${e.exercise_name.replace(/"/g, '\\"')}"`).join(',');
-      const ids = list.map(e => e.exercise_id).filter(Boolean).join(',');
-      const { data: hist } = await readWithOccurrenceColumns<unknown[]>(cols => supabase
-        .from('exercise_logs')
-        .select(`id, workout_session_id,${cols ? ' plan_exercise_id,' : ''} exercise_name, exercise_id, effort, target_sets, target_rep_min, target_rep_max, workout_sessions!inner(id, completed_at, is_deload), exercise_sets(set_number, reps, weight, set_type, skipped, rir)`)
-        .or(ids ? `exercise_name.in.(${quoted}),exercise_id.in.(${ids})` : `exercise_name.in.(${quoted})`)
-        .not('workout_sessions.completed_at', 'is', null)
-        .limit(1000));
+      const [read, bestRead] = await Promise.all([loadLiveHistory(list, { effort: true }), loadBestRows(list)]);
       if (seq !== daySeq.current) return;
-      const planById = new Map(list.filter(e => e.exercise_id).map(e => [e.exercise_id as string, e.exercise_name]));
-      const planByName = new Map(list.map(e => [e.exercise_name.trim().toLowerCase(), e.exercise_name]));
-      // Which plan exercise NAME a past log is history for (same rule as before: library id first, then name).
-      const keyOf = (r: HistRow) => (r.exercise_id && planById.get(r.exercise_id)) || planByName.get(r.exercise_name.trim().toLowerCase());
-      const rowsByName: Record<string, HistRow[]> = {};
-      for (const r of (hist ?? []) as unknown as HistRow[]) {
-        const key = keyOf(r);
-        if (!key) continue;
-        (rowsByName[key] ??= []).push(r);
-        const sess = one(r.workout_sessions);
-        const at = sess?.completed_at ?? '';
-        if (r.effort && at && at > (lastEff[key] ?? '')) lastEff[key] = at;
-        if (sess?.is_deload) continue; // a deload never sets the best to beat
-        // The best set to beat is about the lift, so every block of it counts.
-        for (const s of r.exercise_sets ?? []) if (s.reps > 0 && !s.skipped && s.set_type !== 'warmup' && s.set_type !== 'drop') {
-          const w = show(s.weight, getUnit());
-          const score = w > 0 ? strength(w, s.reps) : s.reps;
-          if (!bestSets[key] || score > bestSets[key].score) bestSets[key] = { weight: w, reps: s.reps, score };
-        }
-      }
-      // Per BLOCK: a lift done twice today (say 1 x 4-6 and 2 x 8-12) learns each block from its own past block (FL-01).
-      const histByBlock: Record<string, PastSession[]> = {};
-      for (const ex of list) {
-        const mine = historyForBlock(ex, list, rowsByName[ex.exercise_name] ?? []);
-        histByBlock[ex.id] = toSessions(mine as unknown as DbLog[], getUnit());
-        // "Previous" lines up with today's working sets: warm-ups, drop sets and skipped sets are left out.
-        // Targets and "previous" build on the last non-deload session, so a deload week never lowers them.
-        const latest = latestForTarget(mine.map(r => ({ at: one(r.workout_sessions)?.completed_at ?? '', is_deload: !!one(r.workout_sessions)?.is_deload,
-          sets: (r.exercise_sets ?? []).filter(x => !x.skipped && x.set_type !== 'warmup' && x.set_type !== 'drop') })));
-        if (latest) prevMap[ex.id] = { sets: [...(latest.sets ?? [])].sort((a, b) => a.set_number - b.set_number).map(x => ({ reps: x.reps, weight: show(x.weight, getUnit()) })) };
-      }
-      setHistory(histByBlock);
+      failed = read.failed;
+      const live = liveHistory(list, read.rows, getUnit());
+      for (const ex of list) if (live.prev[ex.id]) prevMap[ex.id] = { sets: live.prev[ex.id]! };
+      lastEff = live.lastEffortAt;
+      // The record to beat: measured the exercise's own way (less assistance, longer holds...). Unknown if unread.
+      bests = bestRead.failed ? {} : bestSoFar(list, bestRead.rows, b => measureOf(b.exercise_id ? trackingById[b.exercise_id] : null,
+        bestRead.rows.filter(r => sameExercise(b, r)).flatMap(r => r.exercise_sets ?? [])));
+      setHistory(failed ? {} : live.sessions);
     } else setHistory({});
+    setHistFailed(failed);
     setLastEffortAt(lastEff);
     setHistReady(true);
-    setPrev(prevMap);
-    setBestSet(bestSets);
+    setPrev(failed ? {} : prevMap);
+    setBestSet(bests);
 
     // Rows: empty rows for the plan, filled in from any sets already saved in this session.
     // Every saved log is matched to the BLOCK it belongs to (lib/occurrence.ts), never by display name: the same lift
@@ -486,9 +449,12 @@ export default function LogPage() {
   })), [exercises, meta, unit, exSettings]);
   const targets = useMemo(() => {
     const t: Record<string, Recommendation> = {};
-    for (const ex of exercises) t[ex.id] = recommend(history[ex.id] ?? [], { sets: ex.target_sets, repMin: ex.rep_min, repMax: ex.rep_max }, profiles[ex.id]);
+    for (const ex of exercises) {
+      const rx = { sets: ex.target_sets, repMin: ex.rep_min, repMax: ex.rep_max };
+      t[ex.id] = histFailed ? historyUnavailable(rx, profiles[ex.id]) : recommend(history[ex.id] ?? [], rx, profiles[ex.id]);
+    }
     return t;
-  }, [exercises, history, profiles]);
+  }, [exercises, history, profiles, histFailed]);
 
   // Effort check-ins. Recent plan swaps come from the behavior log (best effort: none if it can't load).
   useEffect(() => { void loadEvents(SWAP_DAYS).then(ev => setRecentSwapIds(recentlySwappedIn(ev))); }, []);
@@ -504,7 +470,7 @@ export default function LogPage() {
     const latest = (a?: string, b?: string) => (a && b ? (a > b ? a : b) : a || b || null);
     const picks = pickCheckIns(session.id, exercises.map(ex => ({
       id: ex.id, key: exerciseKey(ex), rx: { sets: ex.target_sets, repMin: ex.rep_min, repMax: ex.rep_max },
-      history: history[ex.id] ?? [], lastAskedAt: latest(lastEffortAt[ex.exercise_name], asked[exerciseKey(ex)]),
+      history: history[ex.id] ?? [], lastAskedAt: latest(lastEffortAt[ex.id], asked[exerciseKey(ex)]),
       swapped: !!sw[ex.id] || (!!ex.exercise_id && recentSwapIds.has(ex.exercise_id)),
     })));
     return { map: Object.fromEntries(picks.map(p => [p.id, p.reason])) as Record<string, CheckInReason>, fresh: true };
@@ -568,7 +534,8 @@ export default function LogPage() {
   async function saveExSettings(ex: PlanEx) {
     const so = settingsOpen[ex.id]; if (!so) return;
     const step = so.step === '' ? null : parseFloat(so.step), rest = so.rest === '' ? null : parseInt(so.rest, 10);
-    if (step !== null && (!Number.isFinite(step) || step <= 0 || step > (unit === 'kg' ? 45 : 100))) { setSettingsOpen(o => ({ ...o, [ex.id]: { ...so, note: 'Enter a step above 0.' } })); return; }
+    const stepBad = step === null ? null : stepProblem(step, unit); // e.g. 0.05 kg: refused here, with the reason
+    if (stepBad) { setSettingsOpen(o => ({ ...o, [ex.id]: { ...so, note: stepBad } })); return; }
     if (rest !== null && (!Number.isFinite(rest) || rest < 15 || rest > 900)) { setSettingsOpen(o => ({ ...o, [ex.id]: { ...so, note: 'Rest must be between 15 and 900 seconds.' } })); return; }
     const key = exerciseKey(ex);
     const row = { exercise_key: key, weight_step_lb: step === null ? null : toLb(step, unit), rest_seconds: rest, updated_at: new Date().toISOString() };
@@ -808,26 +775,30 @@ export default function LogPage() {
     }
     // Summary. Volume is plain weight x reps; it is not a measure of strength or muscle gain.
     let sets = 0, volume = 0;
+    const kindOf = (ex: PlanEx, rs: SetRow[]) => measureOf(ex.exercise_id ? meta[ex.exercise_id]?.tracking : null, rs.filter(r => r.done).map(r => ({ weight: parseFloat(r.weight) || 0 })));
     const prs: Summary['prs'] = [];
-    const fmtSet = (w: number, r: number) => (w > 0 ? `${w} ${unitLabel(unit)} × ${r}` : `${r} reps`);
     // Every saved set counts exactly once (by set id): sets in blocks, plus any shown under "Also saved in this workout".
     // A lift done in two blocks is ONE exercise with one best set to compare (FL-01).
     const counted = new Set<string>();
-    const lifts = new Map<string, { name: string; top: { weight: number; reps: number; score: number } | null }>();
-    const add = (key: string, name: string, w: number, n: number, setId?: string) => {
+    const lifts = new Map<string, { name: string; sets: { weight: number; reps: number }[] }>();
+    const add = (key: string, name: string, w: number, n: number, setId?: string, setType?: string | null) => {
       if (setId) { if (counted.has(setId)) return; counted.add(setId); }
-      sets++; volume += w * n;
-      const lift = lifts.get(key) ?? { name, top: null }; lifts.set(key, lift);
-      const score = w > 0 ? strength(w, n) : n;
-      if (!lift.top || score > lift.top.score) lift.top = { weight: w, reps: n, score };
+      sets++;
+      const lift = lifts.get(key) ?? { name, sets: [] }; lifts.set(key, lift);
+      if (countsForRecords({ reps: n, set_type: setType })) lift.sets.push({ weight: toLb(w, unit), reps: n }); // stored pounds, like the best so far
     };
-    for (const ex of exercises) for (const r of (rows[ex.id] ?? []).filter(r => r.done)) add(identityOf(ex), ex.exercise_name, parseFloat(r.weight) || 0, parseInt(r.reps, 10) || 0, r.setId);
+    for (const ex of exercises) for (const r of (rows[ex.id] ?? []).filter(r => r.done)) add(identityOf(ex), ex.exercise_name, parseFloat(r.weight) || 0, parseInt(r.reps, 10) || 0, r.setId, r.kind);
     for (const o of orphans) for (const x of o.sets) add(identityOf({ exercise_id: null, exercise_name: o.name }), o.name, x.weight, x.reps, x.id);
     const exCount = lifts.size;
+    // Weight moved: only where weight x reps means something (external loads); not assistance, holds or added load.
+    for (const ex of exercises) for (const r of (rows[ex.id] ?? []).filter(r => r.done)) if (kindOf(ex, rows[ex.id] ?? []) === 'load') volume += (parseFloat(r.weight) || 0) * (parseInt(r.reps, 10) || 0);
     for (const [key, lift] of lifts) {
       const ex = exercises.find(e => identityOf(e) === key);
-      const before = ex ? bestSet[ex.exercise_name] : undefined;
-      if (!deload && lift.top && before && lift.top.score > before.score) prs.push({ name: lift.name, now: fmtSet(lift.top.weight, lift.top.reps), before: fmtSet(before.weight, before.reps) });
+      const before = bestSet[key];
+      const kind = ex ? kindOf(ex, rows[ex.id] ?? []) : measureOf(null, lift.sets);
+      const top = bestOf(kind, lift.sets);
+      // A record only when this workout beat the best so far the exercise's own way (more assistance never counts).
+      if (!deload && top && before && better(kind, top, before)) prs.push({ name: lift.name, now: setText(kind, top, unit), before: setText(kind, before, unit) });
     }
     const firstTime = Object.keys(bestSet).length === 0;
     const minutes = Math.max(1, Math.round((Date.now() - new Date(session.started_at).getTime()) / 60000));
@@ -944,7 +915,7 @@ export default function LogPage() {
             <div key={k} className={card}><div className="text-xs uppercase tracking-wide text-fl-tx2">{k}</div><div className="text-2xl font-bold tabular-nums">{v}</div></div>
           ))}
         </div>
-        <p className="mb-5 text-sm text-fl-tx2">Total lifted: {summary.volume.toLocaleString('en-US')} {unitLabel(unit)} (every set&apos;s weight × reps, added up).</p>
+        <p className="mb-5 text-sm text-fl-tx2">Total lifted: {summary.volume.toLocaleString('en-US')} {unitLabel(unit)} (weight × reps of weighted sets, added up; a dumbbell counts once, per hand; assisted, bodyweight and timed sets aren&apos;t included).</p>
         <button onClick={() => setSummary(null)} className="h-12 w-full rounded-xl bg-fl-acc text-base font-bold text-fl-on-acc">Done</button>
       </main>
     );
@@ -1003,6 +974,7 @@ export default function LogPage() {
       )}
 
       {error && <div role="alert" className="mb-4 rounded-xl bg-fl-s2 p-3 text-sm text-fl-bad">{error}</div>}
+      {histFailed && exercises.length > 0 && <div role="alert" className="mb-4 rounded-xl bg-fl-s2 p-3 text-sm text-fl-bad">⚠ Your past workouts didn&apos;t load, so there are no targets or &quot;previous&quot; numbers this time. Logging works as usual. Reload to try again.</div>}
 
       {!session && exercises.length > 0 && <div className="mb-3 flex justify-end">{deloadChip}</div>}
       {exercises.length > 0 && deload && (
@@ -1157,7 +1129,7 @@ export default function LogPage() {
             {t.alternative && session && !rs.every(r => r.done) && (
               <button onClick={() => applyAlternative(ex)} className="mb-2 h-10 rounded-lg border border-fl-field px-3 text-sm font-semibold">{t.alternative.label}</button>
             )}
-            {!session && <p className="text-sm tabular-nums text-fl-tx2">{p?.sets.length ? `Last time: ${[...new Set(p.sets.map(x => x.weight))].length === 1 ? `${p.sets[0].weight} × ${p.sets.map(x => x.reps).join(', ')}` : p.sets.map(x => `${x.weight}×${x.reps}`).join(', ')}` : 'No history yet'}</p>}
+            {!session && <p className="text-sm tabular-nums text-fl-tx2">{p?.sets.length ? `Last time: ${[...new Set(p.sets.map(x => x.weight))].length === 1 ? `${p.sets[0].weight} × ${p.sets.map(x => x.reps).join(', ')}` : p.sets.map(x => `${x.weight}×${x.reps}`).join(', ')}` : histFailed ? 'Past workouts didn’t load' : 'No history yet'}</p>}
 
             {focus && session && (() => {
               const ai = rs.findIndex(x => !x.done);

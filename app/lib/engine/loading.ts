@@ -54,6 +54,26 @@ export function loadableWeight(w: number, unit: Unit): number {
   return unit === 'kg' ? Math.round(w * 2) / 2 : Math.round(w * 10) / 10;
 }
 
+/** Smallest step a person can set: weights are shown to 0.1 in either unit, so a finer step could never be shown. */
+export const MIN_USER_STEP = 0.1;
+
+/** Why a typed step can't be used, in words, or null when it is fine (checked where the step is entered). */
+export function stepProblem(step: number, unit: Unit): string | null {
+  if (!Number.isFinite(step) || step <= 0) return 'Enter a step above 0.';
+  if (step > (unit === 'kg' ? 45 : 100)) return `Enter a step up to ${unit === 'kg' ? 45 : 100} ${unit}.`;
+  if (Math.abs(step * 10 - Math.round(step * 10)) > 1e-6) return `Use steps of 0.1 ${unit} or more, in 0.1 ${unit} amounts (weights are shown to 0.1 ${unit}).`;
+  return null;
+}
+
+/**
+ * One step up (dir 1) or down (dir -1) from `w`. The person's own step is used exactly (to the 0.1 shown), so a
+ * 0.1 kg microplate really adds 0.1 kg; the equipment default is rounded to loadable plates as before.
+ */
+export function stepFrom(w: number, dir: 1 | -1, p: Pick<ExerciseProfile, 'unit' | 'step' | 'stepSource'>): number {
+  const raw = w + dir * p.step;
+  return p.stepSource === 'user' ? Math.round(raw * 10) / 10 : loadableWeight(raw, p.unit);
+}
+
 /** "5 lb per dumbbell" / "10 lb" / "2.5 kg" */
 export function stepText(p: ExerciseProfile): string {
   return `${trim(p.step)} ${p.unit}${p.perDumbbell ? (p.equipmentLabel === 'kettlebells' ? ' per kettlebell' : ' per dumbbell') : ''}`;

@@ -99,7 +99,9 @@ export default function SettingsPage() {
       const day = new Date().toISOString().slice(0, 10);
       if (kind === 'json') download(`forgeload-export-${day}.json`, JSON.stringify(x, null, 2), 'application/json');
       else download(`forgeload-sets-${day}.csv`, setsCsv(x), 'text/csv');
-      setMsg(`Downloaded: ${x.plans.length} plan(s), ${x.sessions.length} workout(s), ${x.custom_exercises.length} custom exercise(s).`);
+      const counts = `${x.plans.length} plan(s), ${x.sessions.length} workout(s), ${x.custom_exercises.length} custom exercise(s)`;
+      if (x.complete) setMsg(`Downloaded: ${counts}.`);
+      else setErr(`Downloaded, but INCOMPLETE: ${counts}. These parts couldn't be read: ${x.missing.join(', ').replace(/_/g, ' ')}. Check your connection and export again.`);
     } catch (e) { setErr('Export failed: ' + ((e as Error).message || 'check your connection and try again.')); }
     finally { setBusy(''); }
   }

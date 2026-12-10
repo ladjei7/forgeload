@@ -1,4 +1,4 @@
-// Progression engine v2 (double-2). Numbers in test names refer to the scenario list in the
+// Progression engine v3 (double-3). Numbers in test names refer to the scenario list in the
 // progression brief (section 20). Weights are in the display unit.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -265,7 +265,7 @@ test('61 the engine never changes its input (history stays immutable)', () => {
   run(h, rx(3, 8, 10)); assert.equal(JSON.stringify(h), copy);
 });
 test('62 recommendations carry the strategy and version', () => {
-  const t = run([], rx(3, 8, 10)); assert.equal(t.strategy, 'double'); assert.equal(t.version, 'double-2');
+  const t = run([], rx(3, 8, 10)); assert.equal(t.strategy, 'double'); assert.equal(t.version, 'double-3');
 });
 test('69 a failure inside the engine never blocks logging', () => {
   const broken = { ...barbell, get step(): number { throw new Error('boom'); } };
@@ -409,4 +409,16 @@ test('two ranges, really under each own minimum 3 times: the lighter option stil
   assert.equal(t.cautionShort, 'Under your minimum at 235 lb for 3 workouts in a row.');
   const same = recommend([sess([[235, 7], [235, 7]], { prescription: tue }), sess([[235, 7], [235, 6]], { prescription: tue }), sess([[235, 7], [235, 7]], { prescription: tue })], tue, barbell);
   assert.equal(same.cautionShort, 'Under 8 at 235 lb for 3 workouts in a row.');
+});
+
+import { stepProblem, stepFrom } from '../app/lib/engine/loading.ts';
+test('custom steps: 0.1 kg is used exactly; a step that could never be shown is refused at entry, with the reason', () => {
+  assert.equal(stepProblem(0.1, 'kg'), null);
+  assert.equal(stepProblem(2.5, 'lb'), null);
+  assert.match(stepProblem(0.05, 'kg')!, /0\.1 kg/);
+  assert.match(stepProblem(0.25, 'lb')!, /0\.1 lb/);
+  assert.match(stepProblem(0, 'kg')!, /above 0/);
+  assert.equal(stepFrom(20, 1, { unit: 'kg', step: 0.1, stepSource: 'user' }), 20.1);
+  assert.equal(stepFrom(20, 1, { unit: 'kg', step: 2.5, stepSource: 'equipment' }), 22.5);
+  assert.equal(stepFrom(5, -1, { unit: 'lb', step: 10, stepSource: 'user' }), -5); // callers clamp assistance at 0
 });

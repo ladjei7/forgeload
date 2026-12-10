@@ -10,7 +10,7 @@ import SchedulePrompt from './components/SchedulePrompt';
 import { pickCurrent } from './lib/pickCurrent';
 import { getUnit } from './lib/units';
 import SwapSuggestionCard from './components/SwapSuggestionCard';
-import { readWithOccurrenceColumns } from './lib/schemaCompat';
+import { loadLiveHistory } from './lib/historyQuery';
 import { storedPlanId } from './lib/currentPlan';
 import { summarize, compactTarget, weekDots, todayIndex, estimateMinutes, rotationPosition, type ExSummary, type HistEntry, type PlanExLite } from './lib/homeSummary';
 import { buildProfile, type ExerciseSettings } from './lib/engine';
@@ -21,7 +21,7 @@ type Home = {
   planCount: number;
   planName: string;
   active: { dayName: string } | null;
-  next: { dayName: string; exercises: ExSummary[]; pos: { n: number; of: number } | null; minutes: number } | null;
+  next: { dayName: string; exercises: ExSummary[]; pos: { n: number; of: number } | null; minutes: number; histFailed?: boolean } | null;
   dots: boolean[];
   emptyPlan: boolean;
   weekCount: number;
@@ -92,26 +92,23 @@ export default function HomePage() {
             if (next && byDay.has(next.id)) {
               const planEx = byDay.get(next.id) ?? [];
               // Last performance for these exercises, from COMPLETED sessions only (same source the workout screen uses).
-              const quoted = planEx.map(e => `"${e.name.replace(/"/g, '\\"')}"`).join(',');
               const exIds = planEx.map(e => e.exerciseId).filter(Boolean).join(',');
-              const [{ data: hist }, { data: metaRows }, settingsRes] = await Promise.all([
-                readWithOccurrenceColumns<unknown[]>(cols => supabase.from('exercise_logs')
-                  .select(`id, workout_session_id,${cols ? ' plan_exercise_id,' : ''} exercise_name, exercise_id, target_sets, target_rep_min, target_rep_max, workout_sessions!inner(completed_at, is_deload), exercise_sets(set_number, reps, weight, set_type, skipped)`)
-                  .or(exIds ? `exercise_name.in.(${quoted}),exercise_id.in.(${exIds})` : `exercise_name.in.(${quoted})`)
-                  .not('workout_sessions.completed_at', 'is', null).limit(500)),
+              const blocks = planEx.map((e, i) => ({ id: e.id ?? `plan-${i}`, exercise_name: e.name, exercise_id: e.exerciseId }));
+              const [histRead, { data: metaRows }, settingsRes] = await Promise.all([
+                loadLiveHistory(blocks), // newest logs per exercise, same query and order as the workout screen
                 exIds ? supabase.from('exercises').select('id, tracking_type, load_convention, equipment, mechanic').in('id', exIds.split(',')) : Promise.resolve({ data: [] }),
                 supabase.from('exercise_settings').select('exercise_key, weight_step_lb, rest_seconds').in('exercise_key', planEx.map(e => exerciseKey({ exercise_id: e.exerciseId, exercise_name: e.name }))).then(r => r, () => ({ data: null })),
               ]);
-              const entries: HistEntry[] = ((hist ?? []) as unknown as { id: string; workout_session_id: string; plan_exercise_id?: string | null; exercise_name: string; exercise_id: string | null; target_sets: number | null; target_rep_min: number | null; target_rep_max: number | null; workout_sessions: { completed_at: string; is_deload?: boolean | null } | { completed_at: string; is_deload?: boolean | null }[] | null; exercise_sets: HistEntry['sets'] | null }[])
-                .map(r => ({ id: r.id, sessionId: r.workout_session_id, planExerciseId: r.plan_exercise_id ?? null, name: r.exercise_name, exerciseId: r.exercise_id, at: one(r.workout_sessions)?.completed_at ?? '', is_deload: one(r.workout_sessions)?.is_deload ?? false, sets: r.exercise_sets ?? [],
-                  prescription: r.target_rep_min && r.target_rep_max ? { sets: r.target_sets ?? 0, repMin: r.target_rep_min, repMax: r.target_rep_max } : null }));
+              const entries: HistEntry[] = histRead.rows.map(r => ({ id: r.id, sessionId: r.workout_session_id, planExerciseId: r.plan_exercise_id ?? null, name: r.exercise_name, exerciseId: r.exercise_id,
+                at: one(r.workout_sessions)?.completed_at ?? '', is_deload: one(r.workout_sessions)?.is_deload ?? false, sets: r.exercise_sets ?? [],
+                prescription: r.target_rep_min && r.target_rep_max ? { sets: r.target_sets ?? 0, repMin: r.target_rep_min, repMax: r.target_rep_max } : null }));
               const metaById = new Map(((metaRows ?? []) as { id: string; tracking_type: string; load_convention: string; equipment: string | null; mechanic: string | null }[]).map(m => [m.id, m]));
               const settingsByKey = new Map(((settingsRes?.data ?? []) as { exercise_key: string; weight_step_lb: number | null; rest_seconds: number | null }[])
                 .map(r => [r.exercise_key, { weightStepLb: r.weight_step_lb == null ? null : Number(r.weight_step_lb), restSeconds: r.rest_seconds } as ExerciseSettings]));
               const u = getUnit();
               const profileFor = (p: PlanExLite) => { const m = p.exerciseId ? metaById.get(p.exerciseId) : undefined;
                 return buildProfile(m ? { tracking: m.tracking_type, load: m.load_convention, equipment: m.equipment, mechanic: m.mechanic } : null, u, settingsByKey.get(exerciseKey({ exercise_id: p.exerciseId, exercise_name: p.name }))); };
-              h.next = { dayName: next.day_name, exercises: summarize(planEx, entries, u, profileFor), pos: rotationPosition(dayList.map(d => d.id), next.id), minutes: estimateMinutes(planEx) };
+              h.next = { dayName: next.day_name, exercises: summarize(planEx, entries, u, profileFor, histRead.failed), pos: rotationPosition(dayList.map(d => d.id), next.id), minutes: estimateMinutes(planEx), histFailed: histRead.failed };
             }
             else h.emptyPlan = true;
           } else h.emptyPlan = true;
@@ -204,9 +201,10 @@ export default function HomePage() {
               {/* Start sits right under the title: no scrolling past the list to begin. */}
               <Link href="/log" className={primary}>{data.sched?.pick.why === 'rest' ? 'Train anyway' : 'Start workout'}</Link>
               <p className="mt-2 text-center text-xs text-fl-tx2">You can pick a different workout on the next screen.</p>
+              {data.next.histFailed && <p role="alert" className="mt-3 rounded-xl bg-fl-s2 p-3 text-sm text-fl-bad">⚠ Your past workouts didn&apos;t load, so targets aren&apos;t shown. Pull down or reload to try again.</p>}
               <ul id="up-next-list" className="mt-3 divide-y divide-fl-line">
-                {data.next.exercises.slice(0, showAllEx ? undefined : 3).map(e => (
-                  <li key={e.name} className="flex items-baseline justify-between gap-3 py-2.5">
+                {data.next.exercises.slice(0, showAllEx ? undefined : 3).map((e, i) => (
+                  <li key={`${i}-${e.name}`} className="flex items-baseline justify-between gap-3 py-2.5">
                     <div className="min-w-0">
                       <div className="font-semibold leading-snug">{e.name}</div>
                       <div className="text-xs text-fl-tx2">{e.sets} sets · {e.repMin}-{e.repMax} reps</div>
@@ -218,7 +216,7 @@ export default function HomePage() {
                           <div className="font-semibold">Target {compactTarget(e.target)}</div>
                         </>
                       ) : (
-                        <div className="text-fl-tx2">Find your weight</div>
+                        <div className="text-fl-tx2">{data.next?.histFailed ? 'Not loaded' : 'Find your weight'}</div>
                       )}
                     </div>
                   </li>

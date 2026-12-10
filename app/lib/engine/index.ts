@@ -17,7 +17,7 @@ export function recommend(sessions: PastSession[], rx: Prescription, profile: Ex
   }
 }
 
-export { buildProfile, stepText, loadableWeight, type ExerciseMeta, type ExerciseSettings } from './loading.ts';
+export { buildProfile, stepText, loadableWeight, stepFrom, stepProblem, type ExerciseMeta, type ExerciseSettings } from './loading.ts';
 export { readWorking } from './sets.ts';
 export type { ExerciseProfile, PastSession, Prescription, Recommendation, LoggedSet, SetKind } from './types.ts';
 
@@ -28,5 +28,5 @@ export function headline(r: Recommendation, unit: string): string {
   if (r.action === 'harder_variation') return `Harder variation × ${reps}`;
   if (r.weight === null) return reps ? `× ${reps}` : '';
   if (r.weight === 0) return r.measure === 'seconds' ? `Hold ${reps}` : `Bodyweight × ${reps}`;
-  return `${r.weight} ${unit}${r.action === 'less_assistance' ? ' assist' : ''} × ${reps}`;
+  return `${r.weight} ${unit}${r.action === 'less_assistance' || r.load === 'assisted' ? ' assist' : ''} × ${reps}`;
 }

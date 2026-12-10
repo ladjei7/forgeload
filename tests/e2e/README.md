@@ -40,3 +40,16 @@ APP=http://localhost:3101 ...     # the same against another build (e.g. main) f
 
 Migration 024 itself is checked against real Postgres (PGlite) with the production table shapes and policies:
 `tests/db/migration024.mjs` (install `@electric-sql/pglite` in a scratch folder; see the file header).
+
+## Phase 4 (one newest-first history; each lift measured its own way; long histories)
+
+Seed `long` (`POST /__reset?seed=long`): 501 finished workouts with 1,001 Bench Press logs stored oldest first (the
+newest is 205 x 10,10,10), an assisted pull-up that needed more help (40 -> 60 lb) and a plank going 30 -> 40 s.
+`GET /__reqs` lists the reads each screen made (table, limit, order). `__failnext ... &status=500` fails a read
+outright (the client retries 503 reads by itself).
+
+```
+node tests/e2e/phase4-history.cjs        # Home and Train targets, Progress, History pages, Export, unreadable history
+```
+
+The audit's 40 progression cases run through both Home and Train in `npm test` (tests/auditCases.test.ts).
