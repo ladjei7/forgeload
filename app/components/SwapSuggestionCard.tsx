@@ -33,32 +33,47 @@ export default function SwapSuggestionCard() {
   }, []);
   const load = async () => setSug(await fetchSuggestion());
 
+  // Accept and undo are each ONE update statement, so the database applies them to every row or to none: no
+  // row-by-row compensation that could itself fail and leave the plan half changed while saying "nothing changed".
   async function accept(s: SwapSuggestion) {
     if (busy) return; setBusy(true); setErr('');
-    const done: PlanRow[] = [];
-    for (const r of s.rows) {
-      const { error } = await supabase.from('plan_exercises').update({ exercise_name: s.to.name, exercise_id: s.to.id }).eq('id', r.id);
-      if (error) { for (const d of done) await supabase.from('plan_exercises').update({ exercise_name: d.exercise_name, exercise_id: d.exercise_id }).eq('id', d.id); setBusy(false); return setErr('Could not change your plan. Nothing was changed.'); }
-      done.push(r);
-    }
+    const ids = s.rows.map(r => r.id);
+    const { data, error } = await supabase.from('plan_exercises').update({ exercise_name: s.to.name, exercise_id: s.to.id }).in('id', ids).select('id');
+    setBusy(false);
+    if (error) return setErr('Could not change your plan. Nothing was changed.');
+    const changed = new Set(((data ?? []) as { id: string }[]).map(r => r.id));
+    const rows = s.rows.filter(r => changed.has(r.id)); // rows removed from the plan meanwhile are not counted
+    if (!rows.length) { setSug(null); return setErr('Your plan changed since this suggestion. Nothing was changed.'); }
     logEvent('suggestion', { sid: s.sid, action: 'accepted' });
-    setUndo({ sug: s, msg: `Done. ${s.to.name} replaces ${s.from.name} in your plan. Your past sets stay in your history.` }); setSug(null); setBusy(false);
+    setUndo({ sug: { ...s, rows }, msg: `Done. ${s.to.name} replaces ${s.from.name} in your plan. Your past sets stay in your history.` }); setSug(null);
   }
   async function undoAccept() {
-    if (!undo || busy) return; setBusy(true);
-    for (const r of undo.sug.rows) await supabase.from('plan_exercises').update({ exercise_name: r.exercise_name, exercise_id: r.exercise_id }).eq('id', r.id);
+    if (!undo || busy) return; setBusy(true); setErr('');
+    // Rows that had the same original exercise go back together; nearly always that is one statement.
+    const groups = new Map<string, PlanRow[]>();
+    for (const r of undo.sug.rows) { const k = JSON.stringify([r.exercise_name, r.exercise_id]); groups.set(k, [...(groups.get(k) ?? []), r]); }
+    const left: PlanRow[] = [];
+    for (const rows of groups.values()) {
+      const { error } = await supabase.from('plan_exercises').update({ exercise_name: rows[0].exercise_name, exercise_id: rows[0].exercise_id }).in('id', rows.map(r => r.id));
+      if (error) left.push(...rows);
+    }
+    setBusy(false);
+    if (left.length) { // keep Undo for what is still changed, and say so
+      setUndo({ ...undo, sug: { ...undo.sug, rows: left } });
+      return setErr(left.length === undo.sug.rows.length ? 'Could not undo. Your plan still uses ' + undo.sug.to.name + '. Try again.' : 'Undo finished only partly. Tap Undo again for the rest.');
+    }
     logEvent('suggestion', { sid: undo.sug.sid, action: 'undone' });
-    setUndo(null); setBusy(false); await load();
+    setUndo(null); await load();
   }
   function dismiss(s: SwapSuggestion) { logEvent('suggestion', { sid: s.sid, action: 'dismissed' }); setSug(null); }
 
   if (undo) return (
     <section className="flex items-center justify-between gap-3 rounded-2xl bg-fl-s1 border border-fl-line p-4 text-sm">
-      <span className="text-fl-ok">{undo.msg}</span>
+      <span className={err ? 'text-fl-bad' : 'text-fl-ok'} role={err ? 'alert' : undefined}>{err || undo.msg}</span>
       <button onClick={undoAccept} disabled={busy} className="h-10 shrink-0 rounded-xl border border-fl-ok px-4 text-fl-ok">Undo</button>
     </section>
   );
-  if (!sug) return null;
+  if (!sug) return err ? <p role="alert" className="rounded-2xl border border-fl-line bg-fl-s1 p-4 text-sm text-fl-bad">{err}</p> : null;
   const n = sug.rows.length;
   return (
     <section className="rounded-2xl bg-fl-s1 border border-fl-line p-5" aria-label="Suggestion">
