@@ -10,6 +10,7 @@ import SchedulePrompt from './components/SchedulePrompt';
 import { pickCurrent } from './lib/pickCurrent';
 import { getUnit } from './lib/units';
 import SwapSuggestionCard from './components/SwapSuggestionCard';
+import { readWithOccurrenceColumns } from './lib/schemaCompat';
 import { summarize, compactTarget, weekDots, todayIndex, estimateMinutes, rotationPosition, type ExSummary, type HistEntry, type PlanExLite } from './lib/homeSummary';
 import { buildProfile, type ExerciseSettings } from './lib/engine';
 import { exerciseKey } from './lib/engine/fromDb';
@@ -69,11 +70,11 @@ export default function HomePage() {
             const [{ data: last }, { data: exs }] = await Promise.all([
               supabase.from('workout_sessions').select('workout_day_id, exercise_logs!inner(exercise_sets!inner(id))').in('workout_day_id', ids)
                 .not('completed_at', 'is', null).order('completed_at', { ascending: false }).limit(1),
-              supabase.from('plan_exercises').select('workout_day_id, exercise_name, exercise_id, target_sets, rep_min, rep_max, sort_order').in('workout_day_id', ids).order('sort_order'),
+              supabase.from('plan_exercises').select('id, workout_day_id, exercise_name, exercise_id, target_sets, rep_min, rep_max, sort_order').in('workout_day_id', ids).order('sort_order'),
             ]);
             const byDay = new Map<string, PlanExLite[]>();
-            for (const r of (exs ?? []) as { workout_day_id: string; exercise_name: string; exercise_id: string | null; target_sets: number; rep_min: number; rep_max: number }[]) {
-              byDay.set(r.workout_day_id, [...(byDay.get(r.workout_day_id) ?? []), { name: r.exercise_name, exerciseId: r.exercise_id, sets: r.target_sets, repMin: r.rep_min, repMax: r.rep_max }]);
+            for (const r of (exs ?? []) as { id: string; workout_day_id: string; exercise_name: string; exercise_id: string | null; target_sets: number; rep_min: number; rep_max: number }[]) {
+              byDay.set(r.workout_day_id, [...(byDay.get(r.workout_day_id) ?? []), { id: r.id, name: r.exercise_name, exerciseId: r.exercise_id, sets: r.target_sets, repMin: r.rep_min, repMax: r.rep_max }]);
             }
             const lastId = (last?.[0] as { workout_day_id: string } | undefined)?.workout_day_id ?? null;
             let nextId = nextDayId(dayList, lastId, id => byDay.has(id));
@@ -93,15 +94,15 @@ export default function HomePage() {
               const quoted = planEx.map(e => `"${e.name.replace(/"/g, '\\"')}"`).join(',');
               const exIds = planEx.map(e => e.exerciseId).filter(Boolean).join(',');
               const [{ data: hist }, { data: metaRows }, settingsRes] = await Promise.all([
-                supabase.from('exercise_logs')
-                  .select('exercise_name, exercise_id, target_sets, target_rep_min, target_rep_max, workout_sessions!inner(completed_at, is_deload), exercise_sets(set_number, reps, weight, set_type, skipped)')
+                readWithOccurrenceColumns<unknown[]>(cols => supabase.from('exercise_logs')
+                  .select(`id, workout_session_id,${cols ? ' plan_exercise_id,' : ''} exercise_name, exercise_id, target_sets, target_rep_min, target_rep_max, workout_sessions!inner(completed_at, is_deload), exercise_sets(set_number, reps, weight, set_type, skipped)`)
                   .or(exIds ? `exercise_name.in.(${quoted}),exercise_id.in.(${exIds})` : `exercise_name.in.(${quoted})`)
-                  .not('workout_sessions.completed_at', 'is', null).limit(500),
+                  .not('workout_sessions.completed_at', 'is', null).limit(500)),
                 exIds ? supabase.from('exercises').select('id, tracking_type, load_convention, equipment, mechanic').in('id', exIds.split(',')) : Promise.resolve({ data: [] }),
                 supabase.from('exercise_settings').select('exercise_key, weight_step_lb, rest_seconds').in('exercise_key', planEx.map(e => exerciseKey({ exercise_id: e.exerciseId, exercise_name: e.name }))).then(r => r, () => ({ data: null })),
               ]);
-              const entries: HistEntry[] = ((hist ?? []) as unknown as { exercise_name: string; exercise_id: string | null; target_sets: number | null; target_rep_min: number | null; target_rep_max: number | null; workout_sessions: { completed_at: string; is_deload?: boolean | null } | { completed_at: string; is_deload?: boolean | null }[] | null; exercise_sets: HistEntry['sets'] | null }[])
-                .map(r => ({ name: r.exercise_name, exerciseId: r.exercise_id, at: one(r.workout_sessions)?.completed_at ?? '', is_deload: one(r.workout_sessions)?.is_deload ?? false, sets: r.exercise_sets ?? [],
+              const entries: HistEntry[] = ((hist ?? []) as unknown as { id: string; workout_session_id: string; plan_exercise_id?: string | null; exercise_name: string; exercise_id: string | null; target_sets: number | null; target_rep_min: number | null; target_rep_max: number | null; workout_sessions: { completed_at: string; is_deload?: boolean | null } | { completed_at: string; is_deload?: boolean | null }[] | null; exercise_sets: HistEntry['sets'] | null }[])
+                .map(r => ({ id: r.id, sessionId: r.workout_session_id, planExerciseId: r.plan_exercise_id ?? null, name: r.exercise_name, exerciseId: r.exercise_id, at: one(r.workout_sessions)?.completed_at ?? '', is_deload: one(r.workout_sessions)?.is_deload ?? false, sets: r.exercise_sets ?? [],
                   prescription: r.target_rep_min && r.target_rep_max ? { sets: r.target_sets ?? 0, repMin: r.target_rep_min, repMax: r.target_rep_max } : null }));
               const metaById = new Map(((metaRows ?? []) as { id: string; tracking_type: string; load_convention: string; equipment: string | null; mechanic: string | null }[]).map(m => [m.id, m]));
               const settingsByKey = new Map(((settingsRes?.data ?? []) as { exercise_key: string; weight_step_lb: number | null; rest_seconds: number | null }[])

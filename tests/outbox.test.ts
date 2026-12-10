@@ -56,7 +56,12 @@ test('classify: network and overload retry; rejections do not', () => {
 test('overlay rebuilds pending sets, deletes and log ids for one session after a refresh', () => {
   const q = [log('L1'), set('S1', 'L1'), { ...set('S2', 'L1', 8, 's1', 1), failed: 'rejected' } as Op, del('S9'), set('X', 'L2', 8, 'other')];
   const o = overlay(q, 's1');
-  assert.equal(o.sets.length, 2); assert.equal(o.sets[1].failed, true); assert.ok(o.deleted.has('S9')); assert.equal(o.logIds['Bench L1'], 'L1');
+  assert.equal(o.sets.length, 2); assert.equal(o.sets[1].failed, true); assert.ok(o.deleted.has('S9')); assert.deepEqual(o.logs.map(l => l.id), ['L1']);
+});
+test('overlay never keys pending logs by name: two pending logs of the same lift both survive (FL-01)', () => {
+  const twin = (id: string, pe: string): Op => ({ opId: 'o' + id, kind: 'log', sessionId: 's1', at: 1, payload: { id, workout_session_id: 's1', exercise_name: 'Cable Row', exercise_id: 'ex', target_sets: 1, target_rep_min: 4, target_rep_max: 6, plan_exercise_id: pe, sort_order: 0 } });
+  const o = overlay([twin('A', 'pe-1'), twin('B', 'pe-2')], 's1');
+  assert.deepEqual(o.logs.map(l => [l.id, l.plan_exercise_id]), [['A', 'pe-1'], ['B', 'pe-2']]);
 });
 test('storage: survives a save/load round trip; corrupt storage loads as empty instead of crashing', () => {
   let v: string | null = null; const store = { get: () => v, set: (x: string) => { v = x; } };
