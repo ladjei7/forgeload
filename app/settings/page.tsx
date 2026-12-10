@@ -124,7 +124,7 @@ export default function SettingsPage() {
           // While still signed in: last sync attempt, and this device stops getting this account's notifications.
           const c = await prepareSignOut();
           const warn = [
-            c.pendingSets > 0 && `${c.pendingSets} set${c.pendingSets === 1 ? ' is' : 's are'} saved on this device but not yet synced to your account. They stay on this device, only for you, and sync when you sign back in here.`,
+            c.pendingSets > 0 && `${c.pendingSets} set${c.pendingSets === 1 ? ' is' : 's are'} saved on this device but not yet synced to your account. ${c.pendingSets === 1 ? 'It stays' : 'They stay'} on this device, only for you, and ${c.pendingSets === 1 ? 'syncs' : 'sync'} when you sign back in here.`,
             c.notificationsStillOn && 'Notifications for your account could not be turned off on this device (no connection). Turn them off below first, or sign out anyway and turn them off later from another device.',
           ].filter(Boolean);
           if (warn.length && !confirm(`${warn.join('\n\n')}\n\nSign out anyway?`)) { setBusy(''); return; }
