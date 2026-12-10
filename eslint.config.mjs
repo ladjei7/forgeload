@@ -7,6 +7,8 @@ const eslintConfig = defineConfig([
   ...nextTs,
   // Override default ignores of eslint-config-next.
   globalIgnores([
+    // Local browser checks (Node scripts run by hand against a stand-in database; not shipped).
+    "tests/e2e/**",
     // Default ignores of eslint-config-next:
     ".next/**",
     "out/**",
