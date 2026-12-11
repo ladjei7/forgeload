@@ -1,0 +1,137 @@
+# Release gate (Phase 6). Every push and pull request runs the checks a change must pass before it may ship; every
+# successful Vercel deployment runs a read-only smoke test against that exact deployment.
+#
+# Results are grouped the way the release decision uses them:
+#   1. Pure logic       lint, typecheck, unit tests (incl. the audit's 40 progression cases), production build
+#   2. Database         the schema rebuilt from the repo on Postgres (baseline + every migration), the app's column and
+#                       function contract, migration 024 behaviour and rollback
+#   3. UI integration   every browser scenario (FL-01 round trip through Phase 5) against a stand-in database
+#   4. Hosted preview   build identity, database isolation, schema contract and a signed-in pass on the deployment
+#   5. Physical device  not automatable: docs/release/device-checklist.md, filled in by a person per release
+#
+# Optional repository settings (Settings > Secrets and variables > Actions):
+#   secrets   SMOKE_EMAIL, SMOKE_PASSWORD  a disposable test account on forgeload-dev (previews only)
+#             VERCEL_BYPASS                Vercel "Protection Bypass for Automation" secret, if previews are protected
+#   variables PROBE_PRODUCTION = true      also check the production database schema after production deployments
+#                                          (anonymous requests that read no rows); off unless set
+name: CI
+
+on:
+  push:
+  pull_request:
+  deployment_status:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.event.deployment.id || github.ref }}
+  cancel-in-progress: true
+
+env:
+  DEV_PROJECT: lwngtnwpycohbqimwqoh
+  PROD_PROJECT: ltvhszozgzgymsbexgps
+  PLAYWRIGHT_VERSION: 1.63.0
+
+jobs:
+  logic:
+    name: 1. Pure logic, typecheck, lint, build
+    if: github.event_name != 'deployment_status'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - name: Lint
+        run: npx eslint . --quiet
+      - name: Typecheck
+        run: npx tsc --noEmit -p .
+      - name: Unit tests (pure logic)
+        run: |
+          npm test 2>&1 | tee unit.txt
+          { echo "### Pure logic"; echo; grep -E '^# (tests|pass|fail)' unit.txt | sed 's/^# /- /'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Production build (stand-in config; never a real database)
+        env:
+          NEXT_PUBLIC_SUPABASE_URL: http://localhost:54321
+          NEXT_PUBLIC_SUPABASE_ANON_KEY: ci-stand-in
+        run: npx next build
+
+  database:
+    name: 2. Database contract
+    if: github.event_name != 'deployment_status'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: Rebuild the schema from the repo and check the app's contract
+        run: |
+          mkdir -p "$RUNNER_TEMP/pg" && cd "$RUNNER_TEMP/pg"
+          npm init -y >/dev/null && npm i @electric-sql/pglite@0.6 >/dev/null
+          cp "$GITHUB_WORKSPACE/tests/db/replay.mjs" "$GITHUB_WORKSPACE/tests/db/migration024.mjs" .
+          node replay.mjs "$GITHUB_WORKSPACE"
+          node migration024.mjs "$GITHUB_WORKSPACE/supabase/migrations/024_atomic_plans.sql" "$GITHUB_WORKSPACE/supabase/rollbacks/024_atomic_plans_rollback.sql" | tee m024.txt
+          { echo "### Migration 024 behaviour"; echo; tail -1 m024.txt; } >> "$GITHUB_STEP_SUMMARY"
+
+  ui:
+    name: 3. UI integration (stand-in database)
+    if: github.event_name != 'deployment_status'
+    needs: logic
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - run: npm i --no-save playwright@${{ env.PLAYWRIGHT_VERSION }} && npx playwright install --with-deps chromium
+      - name: Build against the stand-in database
+        env:
+          NEXT_PUBLIC_SUPABASE_URL: http://localhost:54321
+          NEXT_PUBLIC_SUPABASE_ANON_KEY: ci-stand-in
+        run: npx next build
+      - name: Start the stand-in database and the app
+        run: |
+          nohup node tests/e2e/pgmock.cjs > pgmock.log 2>&1 &
+          nohup npx next start -p 3100 > next.log 2>&1 &
+          for i in $(seq 1 30); do curl -sf localhost:3100/api/version >/dev/null && curl -s -X POST localhost:54321/__reset >/dev/null && break; sleep 1; done
+          curl -s localhost:3100/api/version
+      - name: Run every scenario
+        run: node tests/e2e/gate.cjs
+      - if: failure()
+        run: tail -50 next.log pgmock.log
+
+  hosted:
+    name: 4. Hosted smoke (${{ github.event.deployment.environment }})
+    if: github.event_name == 'deployment_status' && github.event.deployment_status.state == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: '${{ github.event.deployment.sha }}' }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npm i --no-save playwright@${{ env.PLAYWRIGHT_VERSION }} && npx playwright install --with-deps chromium
+      - name: Smoke-test the deployed release candidate
+        env:
+          BASE_URL: ${{ github.event.deployment_status.environment_url || github.event.deployment_status.target_url }}
+          EXPECT_SHA: ${{ github.event.deployment.sha }}
+          IS_PRODUCTION: ${{ contains(github.event.deployment.environment, 'Production') }}
+          VERCEL_BYPASS: ${{ secrets.VERCEL_BYPASS }}
+          SMOKE_EMAIL_SECRET: ${{ secrets.SMOKE_EMAIL }}
+          SMOKE_PASSWORD_SECRET: ${{ secrets.SMOKE_PASSWORD }}
+          PROBE_PRODUCTION: ${{ vars.PROBE_PRODUCTION }}
+        run: |
+          if [ "$IS_PRODUCTION" = "true" ]; then
+            # Production: identity, isolation and (only if enabled) the schema check. Never signs in.
+            export EXPECT_PROJECT="$PROD_PROJECT" PROBE_DB="${PROBE_PRODUCTION:-false}"
+          else
+            export EXPECT_PROJECT="$DEV_PROJECT" PROBE_DB=true SMOKE_EMAIL="$SMOKE_EMAIL_SECRET" SMOKE_PASSWORD="$SMOKE_PASSWORD_SECRET"
+          fi
+          node tests/smoke/hosted.cjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: smoke-${{ github.event.deployment.id }}, path: smoke-result.json, if-no-files-found: ignore }
