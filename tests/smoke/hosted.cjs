@@ -50,7 +50,10 @@ const RPC = { create_plan: { p_request_id: null, p_name: null, p_current: false,
   const bundles = await p.evaluate(async () => Promise.all([...document.scripts].map(s => s.src).filter(Boolean).map(async s => fetch(s).then(r => r.text()))));
   const all = bundles.join('\n');
   const clientHosts = [...new Set([...all.matchAll(/"https:\/\/([a-z0-9]{20})\.supabase\.co"/g)].map(m => m[1]))];
-  check('Bundle is wired to one database only', clientHosts.length === 1 && (!PROJECT || clientHosts[0] === PROJECT), clientHosts.map(h => KNOWN[h] ?? h));
+  const isolated = clientHosts.length === 1 && (!PROJECT || clientHosts[0] === PROJECT);
+  check('Bundle is wired to one database only, the expected one', isolated, clientHosts.map(h => KNOWN[h] ?? h));
+  // Wrong database: stop here. Never probe it or sign in to it (it may be production).
+  if (!isolated) { check('Database schema check', 'skip', 'not run: wrong database'); check('Signed-in screens', 'skip', 'not run: wrong database'); return finish(b, version, errs); }
   const key = all.match(/sb_publishable_[A-Za-z0-9_-]{20,}/)?.[0] ?? all.match(/eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/)?.[0] ?? null;
 
   // 3. Schema compatibility: every column and function this build needs exists in its database.
@@ -87,12 +90,15 @@ const RPC = { create_plan: { p_request_id: null, p_name: null, p_current: false,
     await p.waitForTimeout(2500);
     check('Signs out', p.url().includes('/login'), p.url());
   } else check('Signed-in screens', 'skip', 'SMOKE_EMAIL / SMOKE_PASSWORD not set');
+  return finish(b, version, errs);
+})().catch(e => { console.error(e); process.exit(1); });
+
+async function finish(b, version, errs) {
   check('No page errors', errs.length === 0, errs.slice(0, 3));
   await b.close();
-
   const failed = results.filter(r => r.ok === false).length, passed = results.filter(r => r.ok === true).length, skipped = results.length - failed - passed;
   const summary = `### Hosted smoke: ${BASE}\n\nCommit ${version?.commit ?? '?'} · ${version?.environment ?? '?'} · database ${KNOWN[version?.supabaseProject] ?? version?.supabaseProject ?? '?'}\n\n${passed} passed, ${failed} failed, ${skipped} skipped\n\n| Check | Result |\n|---|---|\n${results.map(r => `| ${r.name} | ${r.ok === true ? 'pass' : r.ok === false ? 'FAIL' : 'skipped'} |`).join('\n')}\n`;
   if (env('GITHUB_STEP_SUMMARY')) fs.appendFileSync(env('GITHUB_STEP_SUMMARY'), summary);
   fs.writeFileSync('smoke-result.json', JSON.stringify({ base: BASE, version, results }, null, 1));
   process.exit(failed ? 1 : 0);
-})().catch(e => { console.error(e); process.exit(1); });
+}
