@@ -52,9 +52,9 @@ fencing pass on that build, which is expected: those fixes were already in it.
    person closes the list first, and so does the test now.
 3. The workflow YAML had an expression inside a one-line mapping, which GitHub refused to parse.
 
-## Finding: previews are not isolated (NO-GO)
+## Finding: previews were not isolated (fixed 2026-12-10)
 
-The hosted smoke test on this branch's Vercel preview:
+Before the fix, the hosted smoke test on this branch's Vercel preview:
 
 ```
 PASS  Build identity readable at /api/version
@@ -65,18 +65,30 @@ SKIP  Database schema check  not run: wrong database
 SKIP  Signed-in screens  not run: wrong database
 ```
 
-Feature-branch previews are built against production. Anyone testing on a preview writes to real accounts. Only
-the `dev` and `fl01-occurrence-identity` branches have dev-scoped variables. Fix in Vercel: Project > Settings >
-Environment Variables. Set `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_ANON_KEY` for **Preview (all
-branches)** to forgeload-dev, then redeploy a preview. The smoke test stops at the first wrong-database check and
-never probes or signs in to a database it wasn't asked to check.
+Feature-branch previews were built against production: the "All Environments" Supabase variables carried the
+production values to every preview branch without its own override. The owner removed Preview from those variables
+and added Preview (all branches) variables for forgeload-dev. After a redeploy of the same commit (5a67b12):
 
-## Not done (needs the owner)
+```
+PASS  Build identity readable at /api/version
+PASS  Deployed commit is the release candidate
+PASS  Uses the expected database (forgeload-dev)
+PASS  Bundle is wired to one database only, the expected one
+PASS  Database has every column and function this build uses (12 tables, 2 functions)
+PASS  Signs in / Opens / /log /plan /progress /history /settings / Signs out
+PASS  No page errors
+```
 
-- Vercel preview variables (above).
-- Repository secrets `SMOKE_EMAIL` and `SMOKE_PASSWORD` for a disposable forgeload-dev account, entered by the owner.
-  Without them the signed-in preview pass is skipped.
-- `PROBE_PRODUCTION` variable: optional. It reads the production schema anonymously after production deploys and
-  reads no rows.
-- Branch protection on `main`, requiring the three CI checks.
-- Physical device pass on iOS and Android.
+The smoke test stops at the first wrong-database check and never probes or signs in to a database it wasn't asked
+to check.
+
+## Repository settings (done by the owner, 2026-12-10)
+
+- Secrets `SMOKE_EMAIL`, `SMOKE_PASSWORD` (test account B on forgeload-dev).
+- Variable `PROBE_PRODUCTION=true`: anonymous schema probe after production deploys, no rows read.
+- Ruleset "main gate" on `main`: pull requests only, the three CI checks required, no bypass.
+
+## Still open
+
+- Physical device pass on iOS and Android (`docs/release/device-checklist.md`).
+- Push delivery after sign-out, confirmed on a phone.

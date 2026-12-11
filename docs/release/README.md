@@ -32,8 +32,10 @@ production).
 | `VERCEL_BYPASS` | secret | only if previews are behind Vercel deployment protection |
 | `PROBE_PRODUCTION` | variable | `true` to also check the production schema after production deployments (anonymous, reads no rows) |
 
-To make the gate binding, protect `main` (Settings > Branches): require pull requests and the checks
-"1. Pure logic, typecheck, lint, build", "2. Database contract" and "3. UI integration".
+`main` is protected by the ruleset "main gate" (set 2026-12-10): pull requests only, no force pushes or deletion, no
+bypass, and the checks "1. Pure logic, typecheck, lint, build", "2. Database contract" and "3. UI integration
+(stand-in database)" must pass. In an emergency the owner sets the ruleset to Disabled, then back to Active.
+`SMOKE_EMAIL`/`SMOKE_PASSWORD` (test account B on forgeload-dev) and `PROBE_PRODUCTION=true` are set.
 
 ## Go / no-go for a wider beta
 
@@ -45,7 +47,7 @@ Hold the wider beta until every line is GO on the release candidate that would s
 | Plan writes reliable (FL-02, FL-06) | GO | UI gate `plans`, `plans2`; docs/phase3-verification.md (forgeload-dev, incl. concurrent current-plan switch) |
 | History parity Home = Train (FL-03) and analytics (FL-04/07/12/13) | GO | UI gate `history`; audit cases 40/40; docs/phase4-verification.md |
 | Owner and push boundaries (FL-05, FL-08) | GO for data; push delivery after sign-out NOT VERIFIED on a phone | UI gate `owner`, `tabs`, `storage`; docs/phase2-verification.md |
-| Previews isolated from production | NO-GO until fixed in Vercel | feature-branch previews are built with the PRODUCTION database (checked 2026-12-10 on a phase-5 preview); only `dev` and `fl01-occurrence-identity` have dev settings. Set the Preview environment's Supabase variables (all preview branches) to forgeload-dev. The hosted smoke test fails such a preview until then. |
+| Previews isolated from production | GO | Fixed 2026-12-10 in Vercel: Preview (all branches) uses forgeload-dev; production values are Production-only. Hosted smoke on the `phase6-release-gate` preview: commit, database (forgeload-dev), schema contract and signed-in pass all PASS. |
 | Ordinary logging and recovery on both target phone platforms | NOT VERIFIED | device-checklist.md, iOS Safari/PWA and Android Chrome/PWA |
 | Regression suite rerun on the immutable release candidate | Automated from now on | CI on the merge commit + hosted smoke on its production deployment |
 
