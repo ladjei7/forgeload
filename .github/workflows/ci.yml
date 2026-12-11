@@ -103,6 +103,12 @@ jobs:
         run: node tests/e2e/gate.cjs
       - if: failure()
         run: tail -50 next.log pgmock.log
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: ui-gate-screens
+          path: /tmp/*.png
+          if-no-files-found: ignore
 
   hosted:
     name: 4. Hosted smoke (${{ github.event.deployment.environment }})

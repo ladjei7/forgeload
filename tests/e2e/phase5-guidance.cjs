@@ -124,15 +124,25 @@ const label = process.argv[2] || 'run';
     await p.setViewportSize({ width: 393, height: 850 });
     await p.getByRole('button', { name: /^Finish$/ }).click(); await sleep(3000);
     if (await p.getByRole('button', { name: /^Done$/ }).count()) { await p.getByRole('button', { name: /^Done$/ }).click(); await sleep(2000); }
+    const oldPicks = new Set(Object.keys(await ls()).filter(k => k.startsWith('checkins-')));
     await p.getByRole('button', { name: /^Start workout$/ }).click(); await sleep(3000);
+    // Picks are random per workout: go to the first picked exercise and finish it.
+    const st2 = await ls(); const pickKeys = Object.keys(st2).filter(k => k.startsWith('checkins-'));
+    const newKey = pickKeys.find(k => !oldPicks.has(k)) ?? pickKeys[pickKeys.length - 1];
+    const picked2 = Object.keys(st2[newKey] ?? {}); const order = ['pe1', 'pe2', 'pe3'];
+    const target = order.find(x => picked2.includes(x)) ?? 'pe1';
     await p.getByRole('button', { name: /^Focus mode$/ }).click(); await sleep(800);
+    for (let i = 0; i < order.indexOf(target); i++) { await p.getByRole('button', { name: /^Next/ }).first().click(); await sleep(500); }
     const fe = p.locator('#focus-entry');
     const focusInputs = await fe.locator('input').count();
-    if (focusInputs) { await fe.locator('input').nth(0).fill('205'); await fe.locator('input').nth(1).fill('10'); await fe.getByRole('button', { name: /Complete set/ }).click(); await sleep(1500); }
+    for (let n = 0; n < 6 && focusInputs && !(await p.locator('[id^="effort-"]').count()); n++) {
+      if (!(await p.locator('main').innerText()).includes(nameOf[target]) || !(await fe.locator('input').count())) break;
+      await fe.locator('input').nth(0).fill('100'); await fe.locator('input').nth(1).fill('10'); await fe.getByRole('button', { name: /Complete set/ }).click(); await sleep(1500);
+    }
     const fq = await p.locator('[id^="effort-"]').count();
     if (fq) { await p.locator('[id^="effort-"]').first().getByRole('button', { name: /^Not sure/ }).click(); await sleep(1500); }
     await p.reload(); await sleep(3500);
-    note('Focus mode: finish, answer, reload', { focusEntry: focusInputs > 0, questionShown: fq > 0, efforts: (await efforts()).slice(-3), screen: (await text()).split('\n').filter(Boolean).slice(4, 14).join(' | ') });
+    note('Focus mode: finish, answer, reload', { picked: picked2.map(x => nameOf[x]), finished: nameOf[target], focusEntry: focusInputs > 0, questionShown: fq > 0, efforts: (await efforts()).slice(-3), screen: (await text()).split('\n').filter(Boolean).slice(4, 14).join(' | ') });
   } catch (e) { R.error = e.message.split('\n')[0]; await p.screenshot({ path: '/tmp/p5-error.png' }).catch(() => {}); }
   R.errors = errs; console.log(JSON.stringify(R, null, 1)); await b.close();
 })();

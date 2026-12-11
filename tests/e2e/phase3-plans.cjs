@@ -58,7 +58,14 @@ const label = process.argv[2] || 'run';
   if (s2.dayHeading) {
     const picker = p.locator('main section').filter({ hasText: 'Add an exercise' }).locator('input').first();
     await picker.fill('Goblet Squat'); await sleep(600);
-    await p.getByRole('button', { name: /^Add exercise$/ }).click(); await sleep(2000);
+    const addEx = p.getByRole('button', { name: /^Add exercise$/ });
+    const ready = await addEx.isEnabled({ timeout: 1000 }).catch(() => false) || await p.waitForFunction(() => ![...document.querySelectorAll('button')].find(b => b.textContent === 'Add exercise')?.closest('fieldset')?.disabled, null, { timeout: 20000 }).then(() => true, () => false);
+    if (ready) { await addEx.click(); await sleep(2000); }
+    else {
+      const reqs = await fetch(API + '/__reqs').then(r => r.json()).catch(() => []);
+      note('FL-02b: exercises never became editable', { loadingShown: (await p.locator('main').innerText()).includes('Loading exercises'), exerciseReads: reqs.filter(r => String(r.path ?? r.url ?? '').includes('plan_exercises')).slice(-4) });
+      await p.screenshot({ path: '/tmp/p3-fl02b.png', fullPage: true }).catch(() => {});
+    }
   }
   note('FL-02b: after adding an exercise to the workout on screen', { screen: await screen(), db: await mine() });
 

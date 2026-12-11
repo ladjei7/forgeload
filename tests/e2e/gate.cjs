@@ -45,7 +45,7 @@ const SCENARIOS = {
     return [
       ['FL-02: workout controls locked while a new plan saves', s('FL-02a: right after Create').addWorkoutEnabled === false, s('FL-02a: right after Create')],
       ['FL-02: nothing lands in the first plan', JSON.stringify(plan(settled, 'Plan uA')) === '["Day uA(2)"]' && JSON.stringify(plan(ex, 'Plan uA')) === '["Day uA(2)"]', { settled, ex }],
-      ['FL-02: the new workout and exercise land in the plan on screen', plan(added, 'Second plan').includes('New day(0)') && plan(ex, 'Second plan').includes('New day(1)'), ex],
+      ['FL-02: the new workout and exercise land in the plan on screen', plan(added, 'Second plan').includes('New day(0)') && plan(ex, 'Second plan').includes('New day(1)'), s('FL-02b: exercises never became editable').step ? s('FL-02b: exercises never became editable') : ex],
       ['FL-02: late answer for a plan left behind is ignored', s('FL-02b: late answer').plan === 'Second plan' && JSON.stringify(s('FL-02b: late answer').workouts) === '["New day"]', s('FL-02b: late answer')],
       ['FL-06: failed save leaves nothing; retry makes one whole plan', (s('FL-06: first attempt').db ?? [1]).length === 0 && (s('FL-06: retry').db ?? []).length === 1, [s('FL-06: first attempt').db, s('FL-06: retry').db]],
       ['FL-06: lost answer + retry makes one plan; a deliberate add makes another', (s('FL-06b: retry').db ?? []).length === 1 && s('Second deliberate add').db === 2, s('Second deliberate add')],
