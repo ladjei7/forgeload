@@ -111,7 +111,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-        with: { ref: '${{ github.event.deployment.sha }}' }
+        with:
+          ref: ${{ github.event.deployment.sha }}
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
       - run: npm i --no-save playwright@${{ env.PLAYWRIGHT_VERSION }} && npx playwright install --with-deps chromium
@@ -134,4 +135,7 @@ jobs:
           node tests/smoke/hosted.cjs
       - uses: actions/upload-artifact@v4
         if: always()
-        with: { name: smoke-${{ github.event.deployment.id }}, path: smoke-result.json, if-no-files-found: ignore }
+        with:
+          name: smoke-${{ github.event.deployment.id }}
+          path: smoke-result.json
+          if-no-files-found: ignore
