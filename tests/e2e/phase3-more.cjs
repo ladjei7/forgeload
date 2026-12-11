@@ -25,7 +25,7 @@ const label = process.argv[2] || 'run';
   const tries = [['0', '8', '12'], ['21', '8', '12'], ['3', '12', '8'], ['3', '0', '5'], ['3', '8', '601'], ['', '8', '12']];
   const out = [];
   for (const [s, mn, mx] of tries) {
-    await add.locator('input').first().fill('Goblet Squat'); await sleep(300);
+    await add.locator('input').first().fill('Goblet Squat'); await sleep(300); await add.locator('input').first().press('Escape');
     await nums.nth(0).fill(s); await nums.nth(1).fill(mn); await nums.nth(2).fill(mx);
     await p.getByRole('button', { name: /^Add exercise$/ }).click(); await sleep(700);
     out.push(`${s || '(blank)'}x${mn}-${mx}: ${(await msgs(p)).join(' ') || '(no message)'}`);

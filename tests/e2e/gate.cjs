@@ -1,0 +1,119 @@
+// UI integration gate: runs every browser scenario against the stand-in database and checks the results that
+// matter. Exit code 0 only if every check passes. Needs pgmock.cjs on :54321 and `next start -p 3100` (a build made
+// with NEXT_PUBLIC_SUPABASE_URL=http://localhost:54321). Used by CI (.github/workflows/ci.yml); runs locally too:
+//   node tests/e2e/gate.cjs [scenario ...]
+const { execFileSync } = require('child_process');
+const path = require('path');
+
+const run = (file, args = []) => {
+  const out = execFileSync(process.execPath, [path.join(__dirname, file), ...args], { encoding: 'utf8', timeout: 600000, maxBuffer: 64 << 20 });
+  return out;
+};
+const json = out => JSON.parse(out.slice(out.indexOf('{')));
+const step = (r, name) => r.steps.find(s => s.step.startsWith(name)) ?? {};
+
+const SCENARIOS = {
+  fl01: () => {
+    const out = run('fl01-regressions.cjs');
+    const m = out.match(/(\d+)\/(\d+) checks passed/);
+    return [['FL-01 round trip: all checks pass', !!m && m[1] === m[2], m?.[0]]];
+  },
+  owner: () => {
+    const r = json(run('phase2-two-accounts.cjs', ['gate']));
+    const b = step(r, 'B signed in'), a = step(r, 'A signs back in'), onboard = step(r, 'B opens onboarding');
+    return [
+      ["B signed in: A's queue kept, nothing sent for A or B", b.rowsForA === 0 && b.rowsForB === 0 && (b.aQueueNow ?? []).length >= 2 && !(b.aQueueNow ?? []).some(x => x.includes(':')), b],
+      ["B never sees A's injury draft", onboard.sawA === false, onboard.sawA],
+      ['A signs back in: queue empties, sets saved as A, nothing for B', (a.aQueueNow ?? [1]).length === 0 && (a.aRows ?? []).some(l => l.sets.length) && a.bRows === 0, a.aRows],
+      ['Sign-out detached notifications as A', (a.pushCalls ?? []).some(c => c.uid === 'uA' && c.action === 'unsubscribe'), a.pushCalls],
+      ['No page errors', r.errors.length === 0, r.errors],
+    ];
+  },
+  tabs: () => {
+    const r = json(run('phase2-two-tabs.cjs'));
+    return [['Other tab follows sign-out and sign-in; A queue kept; nothing written', /\/login$/.test(r.tab2AfterSignOut) && r.rows.A === 0 && r.rows.B === 0 && r.aQueue.length >= 1, r]];
+  },
+  storage: () => {
+    const r = json(run('phase2-storage-refused.cjs'));
+    return [['Storage refused: warning shown, set still saved', r.warningShown && r.setSaved >= 1, r]];
+  },
+  plans: () => {
+    const r = json(run('phase3-plans.cjs', ['gate']));
+    const s = n => step(r, n);
+    const settled = s('FL-02a: after both settle').db ?? [], added = s('FL-02a: add once the screen settles').db ?? [], ex = s('FL-02b: after adding').db ?? [];
+    const plan = (db, name) => db.find(p => p.name === name)?.days ?? [];
+    return [
+      ['FL-02: workout controls locked while a new plan saves', s('FL-02a: right after Create').addWorkoutEnabled === false, s('FL-02a: right after Create')],
+      ['FL-02: nothing lands in the first plan', JSON.stringify(plan(settled, 'Plan uA')) === '["Day uA(2)"]' && JSON.stringify(plan(ex, 'Plan uA')) === '["Day uA(2)"]', { settled, ex }],
+      ['FL-02: the new workout and exercise land in the plan on screen', plan(added, 'Second plan').includes('New day(0)') && plan(ex, 'Second plan').includes('New day(1)'), s('FL-02b: exercises never became editable').step ? s('FL-02b: exercises never became editable') : ex],
+      ['FL-02: late answer for a plan left behind is ignored', s('FL-02b: late answer').plan === 'Second plan' && JSON.stringify(s('FL-02b: late answer').workouts) === '["New day"]', s('FL-02b: late answer')],
+      ['FL-06: failed save leaves nothing; retry makes one whole plan', (s('FL-06: first attempt').db ?? [1]).length === 0 && (s('FL-06: retry').db ?? []).length === 1, [s('FL-06: first attempt').db, s('FL-06: retry').db]],
+      ['FL-06: lost answer + retry makes one plan; a deliberate add makes another', (s('FL-06b: retry').db ?? []).length === 1 && s('Second deliberate add').db === 2, s('Second deliberate add')],
+      ['No page errors', r.errors.length === 0, r.errors],
+    ];
+  },
+  plans2: () => {
+    const r = json(run('phase3-more.cjs', ['gate']));
+    const s = n => step(r, n);
+    return [
+      ['Invalid prescriptions refused, nothing written', s('Invalid prescriptions').rowsWritten === 0 && s('Edit to min 15').saved === '2x8-12', s('Invalid prescriptions')],
+      ['A failed Undo says so and keeps Undo; the retry restores', s('Undo while saving fails').undoStillOffered === 1 && s('Undo while saving fails').planRow === 'Hack Squat' && s('Undo again').planRow === 'Leg Press', [s('Undo while saving fails'), s('Undo again')]],
+      ['Two tabs switching at once: exactly one current plan', s('Two tabs switch').current === 1, s('Two tabs switch')],
+      ['Onboarding: lost answer, reload, leaving mid-save: one plan each time', s('Onboarding: saved but answer lost').plansAdded === 1 && s('Onboarding: reload').plansAdded === 1 && s('Onboarding: left mid-request').plansAdded === 1, [s('Onboarding: saved'), s('Onboarding: reload'), s('Onboarding: left')]],
+      ['Train picker ignores a late answer for a plan left behind', /Day uA \| Plan uA/.test(s('Train: picked').screen ?? ''), s('Train: picked')],
+      ['No page errors', r.errors.length === 0, r.errors],
+    ];
+  },
+  history: () => {
+    const r = json(run('phase4-history.cjs', ['gate']));
+    const s = n => step(r, n);
+    const home = s('Home'), train = s('Train: targets'), prog = s('Progress'), hist = s('History'), exp = s('Export'), down = s('Train with history unreadable');
+    return [
+      ['FL-03: Home and Train both build on the newest of 1,001 logs (205 -> 210)', /Last 205×10/.test(home.bench ?? '') && /Target 210×8,8,8/.test(home.bench ?? '') && /^210 lb × 8, 8, 8/.test(train.bench ?? ''), { home: home.bench, train: train.bench }],
+      ['FL-03: reads are bounded per exercise, newest first', (home.exerciseLogReads ?? []).length > 0 && home.exerciseLogReads.every(x => /limit=40 order=workout_sessions\(completed_at\)\.desc/.test(x)), home.exerciseLogReads],
+      ['FL-04: more assistance is never a record', /Best 40 lb assist × 8/.test(prog.pullup ?? '') && /assist/.test(train.pullup ?? ''), prog.pullup],
+      ['FL-12: a plank reads in seconds', /40 s/.test(prog.plank ?? '') && /^Hold /.test(train.plank ?? ''), prog.plank],
+      ['FL-07: Progress reads past the first 500 workouts', (prog.sessionPages ?? []).length >= 2, prog.sessionPages],
+      ['FL-13: older workouts can be opened; a failed page says so', hist.afterShowOlder === 40 && !!hist.failedMessage, hist],
+      ['FL-09: an export missing a part is marked incomplete', exp.file?.complete === false && (exp.file?.missing ?? []).includes('training_preferences') && /INCOMPLETE/.test(exp.shown ?? ''), exp],
+      ['Unreadable history is never "first time"', !!down.banner && down.saysFirstTime === false, down],
+      ['No page errors', r.errors.length === 0, r.errors],
+    ];
+  },
+  guidance: () => {
+    const r = json(run('phase5-guidance.cjs', ['gate']));
+    const s = n => step(r, n);
+    const grid = r.steps.filter(x => x.step.startsWith('Grid:'));
+    const notPicked = grid.find(x => x.step.includes('not picked')) ?? {}, answered = grid.find(x => x.step.includes('answered')) ?? {}, skipped = grid.find(x => x.step.includes('skipped')) ?? {};
+    return [
+      ['FL-17: loading and failed reads are not "no plan"', /Loading your plans/.test(s('Plan page while').shows ?? '') && /Couldn't load your plans/.test(s('Plan page when').shows ?? '') && /Couldn't load your plans/.test(s('Train when').shows ?? ''), [s('Plan page while').shows, s('Plan page when').shows, s('Train when').shows]],
+      ['FL-17: "1 set"', /1 set ×/.test(s('Plan: one-set').line ?? ''), s('Plan: one-set').line],
+      ['FL-14: setup instructions for the first machine', !!s('How to do it').setup && !!s('How to do it').rep, s('How to do it')],
+      ['FL-15: starting a workout counts nothing as asked', Object.keys(s('Started, nothing finished').effortAsked ?? { x: 1 }).length === 0, s('Started, nothing finished')],
+      ['FL-15: not-picked never asks; manual answer and change saved', notPicked.proactiveQuestion === false && /: easy$/.test((notPicked.changed ?? []).join()), notPicked],
+      ['FL-15: picked question counts as asked once shown; skip kept apart from the answer', answered.questionShown === true && (answered.askedAfterShown ?? []).length === 1 && skipped.questionShown === true && !!skipped.skips && (skipped.effortsAfterSkip ?? []).some(x => x.endsWith(': -')), { answered, skipped }],
+      ['FL-16: a paused timer survives its old end time', /^PAUSED/.test(s('Paused timer').shownAfter ?? ''), s('Paused timer')],
+      ['"+ Add set" is at least 44 px tall', (s('"+ Add set"').height ?? 0) >= 44, s('"+ Add set"')],
+      ['No sideways scrolling at 320 px and in landscape', r.steps.filter(x => x.step.startsWith('Train at')).every(x => x.horizontalOverflow === false), r.steps.filter(x => x.step.startsWith('Train at'))],
+      ['Focus mode check-in works', s('Focus mode').questionShown === true, s('Focus mode')],
+      ['No page errors', r.errors.length === 0, r.errors],
+    ];
+  },
+};
+
+const pick = process.argv.slice(2);
+let failed = 0; const lines = [];
+for (const [name, fn] of Object.entries(SCENARIOS)) {
+  if (pick.length && !pick.includes(name)) continue;
+  let checks;
+  try { checks = fn(); } catch (e) { checks = [[`${name}: scenario ran`, false, String(e.message).slice(0, 400)]]; }
+  for (const [label, ok, detail] of checks) {
+    if (!ok) failed++;
+    lines.push(`${ok ? 'PASS' : 'FAIL'}  [${name}] ${label}${ok ? '' : `\n        ${JSON.stringify(detail)?.slice(0, 1500)}`}`);
+    console.log(lines.at(-1));
+  }
+}
+const total = lines.length;
+console.log(`\n${total - failed}/${total} UI integration checks passed`);
+if (process.env.GITHUB_STEP_SUMMARY) require('fs').appendFileSync(process.env.GITHUB_STEP_SUMMARY, `### UI integration (stand-in database, Chromium)\n\n${total - failed}/${total} passed\n\n\`\`\`\n${lines.join('\n')}\n\`\`\`\n`);
+process.exit(failed ? 1 : 0);

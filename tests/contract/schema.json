@@ -1,0 +1,22 @@
+{
+  "note": "Columns and functions the app reads, writes or calls. Checked by tests/db/replay.mjs (schema rebuilt from the repo) and tests/smoke/hosted.cjs (the live database of a deployment). Add to it when the app starts using something new.",
+  "tables": {
+    "workout_plans": "id,name,is_active,created_at,client_request_id",
+    "workout_days": "id,plan_id,day_name,sort_order",
+    "plan_exercises": "id,workout_day_id,exercise_name,exercise_id,target_sets,rep_min,rep_max,sort_order",
+    "workout_sessions": "id,workout_day_id,session_date,started_at,completed_at,created_at,day_name,is_deload,notes",
+    "exercise_logs": "id,workout_session_id,exercise_name,exercise_id,effort,target_sets,target_rep_min,target_rep_max,plan_exercise_id,sort_order",
+    "exercise_sets": "id,exercise_log_id,set_number,reps,weight,rir,set_type,skipped,completed",
+    "exercises": "id,name,tracking_type,load_convention,equipment,mechanic,instructions,muscle_group,is_unilateral,user_id",
+    "exercise_settings": "exercise_key,weight_step_lb,rest_seconds,updated_at",
+    "user_training_prefs": "user_id,comfort,ask_effort,track_rir,unit,deload_until",
+    "user_events": "id,kind,payload,created_at",
+    "user_exercise_prefs": "exercise_id,is_favorite,last_used_at",
+    "plan_schedules": "plan_id,mode,week_start,slots",
+    "schedule_decisions": "id,plan_id,occurrence_date,workout_day_id,action",
+    "push_subscriptions": "id,device_id,endpoint,rest_alerts",
+    "push_prefs": "user_id"
+  },
+  "functions": ["create_plan", "set_current_plan", "search_exercises", "touch_exercise", "set_favorite", "my_exercises", "exercise_facets", "delete_my_account", "my_tier"],
+  "authenticatedOnly": ["create_plan", "set_current_plan", "delete_my_account", "touch_exercise", "set_favorite"]
+}
