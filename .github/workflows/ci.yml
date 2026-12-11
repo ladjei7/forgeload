@@ -111,7 +111,7 @@ jobs:
           if-no-files-found: ignore
 
   hosted:
-    name: 4. Hosted smoke (${{ github.event.deployment.environment }})
+    name: 4. Hosted smoke
     if: github.event_name == 'deployment_status' && github.event.deployment_status.state == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 15
