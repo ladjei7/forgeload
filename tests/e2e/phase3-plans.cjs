@@ -57,7 +57,7 @@ const label = process.argv[2] || 'run';
   // Add an exercise to whatever workout is on screen.
   if (s2.dayHeading) {
     const picker = p.locator('main section').filter({ hasText: 'Add an exercise' }).locator('input').first();
-    await picker.fill('Goblet Squat'); await sleep(600);
+    await picker.fill('Goblet Squat'); await sleep(600); await picker.press('Escape'); await sleep(200); // close the results list, as a person would
     const addEx = p.getByRole('button', { name: /^Add exercise$/ });
     const ready = await addEx.isEnabled({ timeout: 1000 }).catch(() => false) || await p.waitForFunction(() => ![...document.querySelectorAll('button')].find(b => b.textContent === 'Add exercise')?.closest('fieldset')?.disabled, null, { timeout: 20000 }).then(() => true, () => false);
     if (ready) {
