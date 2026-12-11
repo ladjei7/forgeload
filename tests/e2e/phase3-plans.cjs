@@ -60,7 +60,16 @@ const label = process.argv[2] || 'run';
     await picker.fill('Goblet Squat'); await sleep(600);
     const addEx = p.getByRole('button', { name: /^Add exercise$/ });
     const ready = await addEx.isEnabled({ timeout: 1000 }).catch(() => false) || await p.waitForFunction(() => ![...document.querySelectorAll('button')].find(b => b.textContent === 'Add exercise')?.closest('fieldset')?.disabled, null, { timeout: 20000 }).then(() => true, () => false);
-    if (ready) { await addEx.click(); await sleep(2000); }
+    if (ready) {
+      const err = await addEx.click({ timeout: 15000 }).then(() => null, e => e.message);
+      if (err) {
+        const box = await addEx.boundingBox().catch(() => null);
+        const top = box && await p.evaluate(([x, y]) => { const el = document.elementFromPoint(x, y); return el ? `${el.tagName}.${el.className}`.slice(0, 160) + ' | ' + (el.textContent ?? '').slice(0, 80) : null; }, [box.x + box.width / 2, box.y + box.height / 2]);
+        note('FL-02b: exercises never became editable', { clickError: err.split('\n').slice(-8).join(' / ').slice(-900), box, viewport: p.viewportSize(), elementOnTop: top });
+        await p.screenshot({ path: '/tmp/p3-fl02b.png', fullPage: true }).catch(() => {});
+      }
+      await sleep(2000);
+    }
     else {
       const reqs = await fetch(API + '/__reqs').then(r => r.json()).catch(() => []);
       note('FL-02b: exercises never became editable', { loadingShown: (await p.locator('main').innerText()).includes('Loading exercises'), exerciseReads: reqs.filter(r => String(r.path ?? r.url ?? '').includes('plan_exercises')).slice(-4) });

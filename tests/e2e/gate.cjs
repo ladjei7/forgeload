@@ -109,7 +109,7 @@ for (const [name, fn] of Object.entries(SCENARIOS)) {
   try { checks = fn(); } catch (e) { checks = [[`${name}: scenario ran`, false, String(e.message).slice(0, 400)]]; }
   for (const [label, ok, detail] of checks) {
     if (!ok) failed++;
-    lines.push(`${ok ? 'PASS' : 'FAIL'}  [${name}] ${label}${ok ? '' : `\n        ${JSON.stringify(detail)?.slice(0, 600)}`}`);
+    lines.push(`${ok ? 'PASS' : 'FAIL'}  [${name}] ${label}${ok ? '' : `\n        ${JSON.stringify(detail)?.slice(0, 1500)}`}`);
     console.log(lines.at(-1));
   }
 }
