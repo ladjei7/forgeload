@@ -131,7 +131,7 @@ const label = process.argv[2] || 'run';
     const newKey = pickKeys.find(k => !oldPicks.has(k)) ?? pickKeys[pickKeys.length - 1];
     const picked2 = Object.keys(st2[newKey] ?? {}); const order = ['pe1', 'pe2', 'pe3'];
     const target = order.find(x => picked2.includes(x)) ?? 'pe1';
-    await p.getByRole('button', { name: /^Focus mode$/ }).click(); await sleep(800);
+    await p.locator('main button', { hasText: /^Focus mode/ }).click(); await sleep(800); // a switch since UX-03
     for (let i = 0; i < order.indexOf(target); i++) { await p.getByRole('button', { name: /^Next/ }).first().click(); await sleep(500); }
     const fe = p.locator('#focus-entry');
     const focusInputs = await fe.locator('input').count();

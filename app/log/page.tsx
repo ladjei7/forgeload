@@ -31,6 +31,7 @@ import { identityOf, occurrenceLogId, assignLogs, placeSets, prescriptionText, t
 import { readWithOccurrenceColumns } from '../lib/schemaCompat';
 import { getUnit, show, toLb, stepFor, longName, label as unitLabel, type Unit } from '../lib/units';
 import { ensureInit, getState, subscribe, addOp, dropSession, syncNow } from '../lib/outboxSync';
+import { tapGuard } from '../lib/tapGuard';
 
 type Plan = { id: string; name: string; is_active?: boolean | null };
 type Day = { id: string; day_name: string; sort_order: number };
@@ -136,7 +137,14 @@ export default function LogPage() {
   const [now, setNow] = useState(() => Date.now());
 
   const logIds = useRef<Record<string, string>>({});
-  const lastTap = useRef<Record<string, number>>({});
+  const taps = useRef(tapGuard()); // UX-17: opening the confirm prompt and answering it are separate actions
+  // UX-01: Finish was refused because sets were still pending. The message itself is drawn from the live queue below,
+  // so it disappears on its own once those sets reach the account.
+  const [finishBlocked, setFinishBlocked] = useState(false);
+  const [finishing, setFinishing] = useState(false);
+  // UX-02: correcting a saved set from Focus, in place. Values are strings as typed.
+  const [editing, setEditing] = useState<{ exId: string; idx: number; weight: string; reps: string; rir: string; error?: string } | null>(null);
+  const editAt = useRef(0);
   const [confirmKey, setConfirmKey] = useState<string | null>(null); // a set waiting for "yes, I hit the target"
   const [whyOpen, setWhyOpen] = useState<Record<string, boolean>>({}); // "Why?" details per exercise
   const [openDone, setOpenDone] = useState<Record<string, boolean>>({}); // finished exercises the person unfolded
@@ -677,20 +685,22 @@ export default function LogPage() {
   }
   const entryText = (ex: PlanEx, e: Entry) => !e.ok ? '' : `${e.weight === 0 && profiles[ex.id]?.load !== 'external' ? 'Bodyweight' : `${e.weight} ${unitLabel(unit)}`} × ${e.reps}${profiles[ex.id]?.measure === 'seconds' ? 's' : ''}`;
 
-  /** `confirmed`: the tap itself named the numbers ("Hit target: 100 lb × 10"), so suggestions may be saved. */
-  async function toggleSet(ex: PlanEx, i: number, confirmed = false) {
+  /** `confirmed`: the tap itself named the numbers ("Yes, I did that", "Hit target: 100 lb × 10"), so suggestions may be
+   *  saved. `group`: Focus's big button, which stays in place while the set under it changes (see lib/tapGuard). */
+  async function toggleSet(ex: PlanEx, i: number, confirmed = false, group?: string) {
     unlockAudio(); // a tap: lets the rest-end beep play later
     if (!session) return;
     const key = `${ex.id}:${i}`;
     const t0 = clockNow();
-    if (t0 - (lastTap.current[key] ?? 0) < 600) return; // a fast double tap must not log and then undo
-    lastTap.current[key] = t0;
+    if (!taps.current.allow(key, confirmed ? 'confirm' : 'toggle', t0, group)) return; // double taps: see lib/tapGuard
     setError(''); setRowError(null);
     const row = rowsRef.current[ex.id][i];
     if (row.state === 'failed') { void syncNow(true); return; } // ↻ means retry, never undo
     if (row.done) {
+      if (confirmed) return; // answering "log the target?" never undoes a set
       if (row.setId) addOp({ opId: newId(), kind: 'del', sessionId: session.id, at: t0, peId: ex.id, idx: i, setId: row.setId });
       setRow(ex.id, i, { done: false, setId: undefined, state: undefined });
+      taps.current.committed(key, t0);
       void syncNow();
       return;
     }
@@ -701,7 +711,7 @@ export default function LogPage() {
       setRowError({ key, text: `Enter the ${e.missing.join(' and ')} for set ${i + 1} first.` });
       return;
     }
-    if (e.suggested && !confirmed && confirmKey !== key) { setConfirmKey(key); return; }
+    if (e.suggested && !confirmed && confirmKey !== key) { setConfirmKey(key); taps.current.opened(key, t0); return; }
     setConfirmKey(null);
     const { weight, reps } = e;
     // Stored on the device first (survives refresh and app close), then synced. Shown as saved to
@@ -711,8 +721,31 @@ export default function LogPage() {
     addOp({ opId: newId(), kind: 'set', sessionId: session.id, at: t0, peId: ex.id, idx: i,
       payload: { id: setId, exercise_log_id: logId, set_number: i + 1, reps, weight: toLb(weight, unit), completed: true, set_type: row.kind ?? 'working', ...(trackRir ? { rir: rirValue(row.rir) } : {}) } });
     setRow(ex.id, i, { weight: String(weight), reps: String(reps), done: true, setId, state: 'local' });
+    taps.current.committed(key, t0, group);
     startRest(t.restSeconds);
     bringNextIntoView(ex, i);
+    void syncNow();
+  }
+
+  /** UX-02: save a correction to a set that is already logged. Same set (same id, block, number, type); the RIR is
+   *  whatever the editor shows, which starts as the saved one. Queued like any set, so it survives no signal and a
+   *  refresh, and replaces a not-yet-sent version of the same set. The rest timer is left alone. */
+  function saveEdit(ex: PlanEx) {
+    if (!session || !editing || editing.exId !== ex.id) return;
+    const now = clockNow();
+    if (now - editAt.current < 600) return; // a double tap on Save is one save
+    const row = rowsRef.current[ex.id]?.[editing.idx];
+    if (!row?.done || !row.setId) { setEditing(null); return; }
+    const bwLift = profiles[ex.id]?.load !== 'external';
+    const w = editing.weight === '' && bwLift ? 0 : parseFloat(editing.weight);
+    const r = parseInt(editing.reps, 10);
+    if (!Number.isFinite(w) || w < 0) return setEditing(v => v && { ...v, error: 'Enter the weight.' });
+    if (!Number.isFinite(r) || r < 1) return setEditing(v => v && { ...v, error: `Enter the ${profiles[ex.id]?.measure === 'seconds' ? 'seconds' : 'reps'}.` });
+    editAt.current = now;
+    addOp({ opId: newId(), kind: 'set', sessionId: session.id, at: now, peId: ex.id, idx: editing.idx,
+      payload: { id: row.setId, exercise_log_id: logIdFor(ex), set_number: editing.idx + 1, reps: r, weight: toLb(w, unit), completed: true, set_type: row.kind ?? 'working', ...(trackRir ? { rir: rirValue(editing.rir) } : {}) } });
+    setRow(ex.id, editing.idx, { weight: String(w), reps: String(r), rir: editing.rir, state: 'local' });
+    setEditing(null);
     void syncNow();
   }
 
@@ -764,17 +797,31 @@ export default function LogPage() {
     }
   }
 
+  /** Sync, and if a sync is already running (the set just logged), wait for it and try again, up to `ms`. */
+  async function settle(ms: number): Promise<boolean> {
+    const end = clockNow() + ms;
+    let ok = await syncNow();
+    while (!ok && getState().syncing && clockNow() < end) {
+      await new Promise<void>(res => {
+        let over = false; const stop = () => { if (over) return; over = true; un(); clearTimeout(tm); res(); };
+        const un = subscribe(() => { if (!getState().syncing) stop(); });
+        const tm = setTimeout(stop, Math.max(0, end - clockNow()));
+      });
+      ok = await syncNow();
+    }
+    return ok;
+  }
+
   async function finishWorkout() {
-    if (!session) return;
+    if (!session || finishing) return;
     if (doneCount === 0 && orphanSetCount === 0) {
       if (confirm('No sets are logged. Discard this workout?')) await discardWorkout();
       return;
     }
-    if (!(await syncNow()) && forSession(getState().ops, session.id).length) {
-      const n = forSession(getState().ops, session.id).filter(o => o.kind === 'set').length;
-      setError(`${n} set${n === 1 ? ' is' : 's are'} saved on this device but not on your account yet. Reconnect, then tap Finish again. Nothing is lost.`);
-      return;
-    }
+    setFinishing(true); setFinishBlocked(false); setError('');
+    const synced = await settle(8000);
+    setFinishing(false);
+    if (!synced && forSession(getState().ops, session.id).length) { setFinishBlocked(true); return; }
     const unchecked = Object.values(rows).flat().length - doneCount;
     if (unchecked > 0 && !confirm(`${unchecked} set${unchecked === 1 ? '' : 's'} not checked off will be skipped. Finish workout?`)) return;
     try {
@@ -957,7 +1004,7 @@ export default function LogPage() {
   }
 
   const deloadChip = (
-    <button role="switch" aria-checked={deload} aria-label="Deload workout" onClick={() => toggleDeload(!deload)}
+    <button type="button" role="switch" aria-checked={deload} aria-label="Deload" onClick={() => toggleDeload(!deload)}
       className={`h-9 rounded-full px-3 text-xs font-semibold ${deload ? 'bg-fl-acc text-fl-on-acc' : 'border border-fl-field text-fl-tx'}`}>{deload ? 'Deload on' : 'Deload'}</button>
   );
   return (
@@ -968,19 +1015,22 @@ export default function LogPage() {
           <h1 className="truncate text-3xl font-bold">{dayName}</h1>
           <div className="text-sm text-fl-tx2">{plans.find(p => p.id === planId)?.name} · workout {days.findIndex(d => d.id === dayId) + 1} of {days.length}{session && <> · <span className="tabular-nums" aria-label={`Elapsed ${clock(elapsed)}`}>{clock(elapsed)}</span></>}</div>
         </div>
-        {session && <button onClick={finishWorkout} className="h-11 shrink-0 rounded-xl bg-fl-acc px-4 font-bold text-fl-on-acc">Finish</button>}
+        {session && <button onClick={finishWorkout} disabled={finishing} aria-busy={finishing} className="h-11 shrink-0 rounded-xl bg-fl-acc px-4 font-bold text-fl-on-acc disabled:opacity-70">{finishing ? 'Saving…' : 'Finish'}</button>}
       </div>
 
       {session && totalSets > 0 && (
-        <div className="mb-4" role="progressbar" aria-label="Sets logged" aria-valuemin={0} aria-valuemax={totalSets} aria-valuenow={doneSets}>
-          <div className="mb-1 flex items-center justify-between text-xs text-fl-tx2">
-            <span>{doneSets} of {totalSets} {totalSets === 1 ? 'set' : 'sets'} logged</span>
-            <span className="flex gap-2">
-              {deloadChip}
-              <button onClick={toggleFocus} aria-pressed={focus} className={`h-9 rounded-full px-3 text-xs font-semibold ${focus ? 'bg-fl-tx text-fl-bg' : 'border border-fl-field text-fl-tx'}`}>{focus ? 'Focus mode on' : 'Focus mode'}</button>
-            </span>
+        // UX-03: the progress bar holds no controls. Reading order: progress, then the two switches, then the save status.
+        // Page order (what a screen reader follows): count, bar, switches, status. The layout shows the switches beside the count.
+        <div className="mb-4 flex flex-wrap items-center gap-x-2 gap-y-1">
+          <span aria-hidden="true" className="order-1 flex-1 text-xs text-fl-tx2">{doneSets} of {totalSets} {totalSets === 1 ? 'set' : 'sets'} logged</span>
+          <div role="progressbar" aria-label="Sets logged" aria-valuemin={0} aria-valuemax={totalSets} aria-valuenow={doneSets} aria-valuetext={`${doneSets} of ${totalSets} ${totalSets === 1 ? 'set' : 'sets'} logged`} className="order-3 flex basis-full gap-[3px]">
+            {Array.from({ length: totalSets }, (_, i) => <i key={i} aria-hidden="true" className={`h-1 flex-1 rounded-sm ${i < doneSets ? 'bg-fl-ok' : 'bg-fl-s2'}`} />)}
           </div>
-          <div className="flex gap-[3px]">{Array.from({ length: totalSets }, (_, i) => <i key={i} className={`h-1 flex-1 rounded-sm ${i < doneSets ? 'bg-fl-ok' : 'bg-fl-s2'}`} />)}</div>
+          <span className="order-2 flex gap-2" role="group" aria-label="Workout options">
+            {deloadChip}
+            <button type="button" role="switch" aria-checked={focus} aria-label="Focus mode" onClick={toggleFocus} className={`h-9 rounded-full px-3 text-xs font-semibold ${focus ? 'bg-fl-tx text-fl-bg' : 'border border-fl-field text-fl-tx'}`}>{focus ? 'Focus mode on' : 'Focus mode'}</button>
+          </span>
+          <div className="order-4 basis-full">
           {(() => {
             const mine = forSession(ob.ops, session.id).filter((o): o is Extract<Op, { kind: 'set' }> => o.kind === 'set');
             const failed = mine.filter(o => o.failed).length, waiting = mine.length - failed;
@@ -991,7 +1041,18 @@ export default function LogPage() {
             if (doneSets) return <p role="status" className={`${base} text-fl-ok`}>✓ All sets saved to your account</p>;
             return null;
           })()}
+          {finishBlocked && (() => {
+            // Drawn from the queue as it is now: gone as soon as nothing for this workout is pending.
+            const mine = forSession(ob.ops, session.id); if (!mine.length) return null;
+            const sets = mine.filter(o => o.kind === 'set'), failed = sets.filter(o => o.failed).length;
+            const what = sets.length ? `${sets.length} set${sets.length === 1 ? ' is' : 's are'}` : 'Some workout details are';
+            const text = failed ? `Not finished yet: ${failed} set${failed === 1 ? '' : 's'} could not be saved to your account. Use Retry above, then tap Finish.`
+              : !ob.online ? `Not finished yet: ${what.toLowerCase()} saved on this device but not on your account. Tap Finish again once you're back online. Nothing is lost.`
+              : `Not finished yet: ${what.toLowerCase()} still saving to your account. Tap Finish again in a moment. Nothing is lost.`;
+            return <div role="alert" className="mt-2 rounded-xl bg-fl-s2 p-3 text-sm text-fl-bad">{text}</div>;
+          })()}
           {!ob.storageOk && <p className="mt-1 text-xs text-fl-bad">This browser is not keeping an offline copy (private mode or storage full). Stay connected while you log.</p>}
+          </div>
         </div>
       )}
 
@@ -1161,10 +1222,51 @@ export default function LogPage() {
                 <div>
                   {rs.some(x => x.done) && (
                     <ul className="mb-3 flex flex-wrap gap-2" aria-label="Saved sets">
-                      {rs.map((x, i) => !x.done ? null : x.state === 'failed'
-                        ? <li key={i}><button onClick={() => toggleSet(ex, i)} className="rounded-lg border border-fl-bad px-2.5 py-1 text-sm tabular-nums text-fl-bad">↻ Set {i + 1}: {x.weight}×{x.reps}, not saved. Retry</button></li>
-                        : <li key={i} className={`rounded-lg px-2.5 py-1 text-sm tabular-nums text-fl-ok ${x.state === 'local' ? 'border border-dashed border-fl-ok' : 'bg-fl-ok/15'}`}>{x.state === 'local' ? '◌' : '✓'} Set {i + 1}: {x.weight}×{x.reps}{x.kind === 'warmup' ? ' (warm-up)' : x.kind === 'drop' ? ' (drop)' : ''}{x.state === 'local' ? ' (on this device)' : ''}</li>)}
+                      {rs.map((x, i) => {
+                        if (!x.done) return null;
+                        if (x.state === 'failed') return <li key={i}><button type="button" onClick={() => toggleSet(ex, i)} className="min-h-11 rounded-lg border border-fl-bad px-2.5 py-1 text-sm tabular-nums text-fl-bad">↻ Set {i + 1}: {x.weight}×{x.reps}, not saved. Retry</button></li>;
+                        const where = x.state === 'local' ? (ob.online ? 'saving' : 'on this device') : '';
+                        const kind = x.kind === 'warmup' ? ' (warm-up)' : x.kind === 'drop' ? ' (drop)' : '';
+                        const open = editing?.exId === ex.id && editing.idx === i;
+                        return (
+                          <li key={i}>
+                            <button type="button" aria-expanded={open} aria-label={`Edit set ${i + 1}: ${x.weight}×${x.reps}${kind}${where ? `, ${where}` : ', saved to your account'}`}
+                              onClick={() => setEditing(open ? null : { exId: ex.id, idx: i, weight: x.weight, reps: x.reps, rir: x.rir ?? '' })}
+                              className={`min-h-11 rounded-lg px-2.5 py-1 text-sm tabular-nums text-fl-ok ${x.state === 'local' ? 'border border-dashed border-fl-ok' : 'bg-fl-ok/15'} ${open ? 'ring-2 ring-fl-acc' : ''}`}>
+                              {x.state === 'local' ? '◌' : '✓'} Set {i + 1}: {x.weight}×{x.reps}{kind}{where ? ` (${where})` : ''} <span className="text-fl-tx2 underline underline-offset-2">Edit</span>
+                            </button>
+                          </li>
+                        );
+                      })}
                     </ul>
+                  )}
+                  {editing?.exId === ex.id && rs[editing.idx]?.done && (
+                    <div role="group" aria-label={`Edit set ${editing.idx + 1}`} className="mb-3 rounded-xl border border-fl-acc/60 bg-fl-s1 p-3">
+                      <p className="mb-2 text-sm font-semibold">Correct set {editing.idx + 1}{rs[editing.idx].kind === 'warmup' ? ' (warm-up)' : rs[editing.idx].kind === 'drop' ? ' (drop)' : ''}</p>
+                      <div className="grid grid-cols-2 gap-3">
+                        <label className="text-xs uppercase tracking-wide text-fl-tx2">{wLabel}
+                          <input aria-label={`Set ${editing.idx + 1} weight in ${longName(unit)}`} inputMode="decimal" value={editing.weight}
+                            onChange={e => setEditing(v => v && { ...v, weight: clean(e.target.value), error: undefined })} className={`${inputCls} mt-1 !h-12 !text-2xl`} />
+                        </label>
+                        <label className="text-xs uppercase tracking-wide text-fl-tx2">{rLabel}
+                          <input aria-label={`Set ${editing.idx + 1} ${secs ? 'seconds' : 'reps'}`} inputMode="numeric" value={editing.reps}
+                            onChange={e => setEditing(v => v && { ...v, reps: e.target.value.replace(/\D/g, ''), error: undefined })} className={`${inputCls} mt-1 !h-12 !text-2xl`} />
+                        </label>
+                      </div>
+                      {trackRir && (
+                        <label className="mt-2 flex items-center justify-between gap-3 text-sm text-fl-tx2">
+                          <span>RIR <span className="text-xs">(optional)</span></span>
+                          <input aria-label={`Set ${editing.idx + 1} reps in reserve`} inputMode="numeric" value={editing.rir} placeholder="-"
+                            onChange={e => setEditing(v => v && { ...v, rir: e.target.value.replace(/\D/g, '').slice(0, 2) })} className={`${inputCls} !h-11 !w-20`} />
+                        </label>
+                      )}
+                      {editing.error && <p role="alert" className="mt-2 text-sm font-semibold text-fl-bad">⚠ {editing.error}</p>}
+                      <div className="mt-3 flex gap-2">
+                        <button type="button" onClick={() => saveEdit(ex)} className="h-11 flex-1 rounded-lg bg-fl-acc text-sm font-bold text-fl-on-acc">Save</button>
+                        <button type="button" onClick={() => setEditing(null)} className="h-11 rounded-lg bg-fl-s2 px-4 text-sm">Cancel</button>
+                      </div>
+                      <p className="mt-2 text-xs text-fl-tx2">Your rest timer keeps running.</p>
+                    </div>
                   )}
                   {r ? (
                     <div id="focus-entry" className="scroll-mb-[150px] scroll-mt-[60px]">
@@ -1192,7 +1294,7 @@ export default function LogPage() {
                         </label>
                       )}
                       {(() => { const fe = entryFor(ex, ai, r); const sug = fe.ok && fe.suggested; return (<>
-                      <button onClick={() => toggleSet(ex, ai, true)}
+                      <button onClick={() => toggleSet(ex, ai, true, `focus:${ex.id}`)}
                         className="mt-3 h-14 w-full rounded-2xl bg-fl-acc text-xl font-bold text-fl-on-acc">
                         {sug ? `Hit target: ${entryText(ex, fe)}` : `Complete set ${ai + 1}`}
                       </button>
@@ -1207,7 +1309,13 @@ export default function LogPage() {
                       </div>
 
                     </div>
-                  ) : <p className="font-semibold text-fl-ok">✓ All sets saved for this exercise.</p>}
+                  ) : (() => {
+                    // UX-01: say what is true for these sets now, in the same terms as the status at the top.
+                    const failedN = rs.filter(x => x.state === 'failed').length, localN = rs.filter(x => x.state === 'local').length;
+                    if (failedN) return <p className="font-semibold text-fl-bad">{failedN} set{failedN === 1 ? '' : 's'} not saved to your account. Tap ↻ to retry.</p>;
+                    if (localN) return <p className="font-semibold text-fl-tx2">All sets logged. {ob.online ? `Saving ${localN} to your account…` : `${localN === 1 ? 'One is' : `${localN} are`} saved on this device and will sync when you reconnect.`}</p>;
+                    return <p className="font-semibold text-fl-ok">✓ All sets saved to your account.</p>;
+                  })()}
                   {calibBlock(ex, rs, bw)}
                   {effortBlock(ex, rs)}
                 </div>
