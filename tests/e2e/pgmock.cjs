@@ -49,6 +49,18 @@ function seed(name) {
     if (name === 'legacy') db.exercise_sets.push({ id: 's-60b', exercise_log_id: L, set_number: 2, reps: 9, weight: 60, rir: 2, set_type: 'working', skipped: false, completed: true, user_id: 'u1' });
   }
 }
+// UX logging (UX-01/02/03/17): the FL-01 layout (one lift in two blocks) after one finished workout, so both blocks
+// have targets: block 1 (1 x 4-6) last did 90 x 4 -> target 90 x 5; block 2 (2 x 8-12) last did 60 x 10, 9 -> 60 x 10, 10.
+function seedUx() {
+  seed('fl01');
+  db.workout_sessions.push({ id: 'sess-past', workout_day_id: 'd1', session_date: '2026-12-08', started_at: '2026-12-08T17:00:00Z', completed_at: '2026-12-08T17:50:00Z', is_deload: false, day_name: 'QA – two prescriptions', user_id: 'u1', created_at: '2026-12-08T17:00:00Z' });
+  const L1 = 'bbbbbbbb-0000-4000-8000-000000000001', L2 = 'bbbbbbbb-0000-4000-8000-000000000002';
+  db.exercise_logs.push({ id: L1, workout_session_id: 'sess-past', exercise_name: 'ForgeLoad QA Cable Row', exercise_id: 'ex-cable', plan_exercise_id: 'pe1', sort_order: 0, target_sets: 1, target_rep_min: 4, target_rep_max: 6, effort: null, user_id: 'u1' });
+  db.exercise_logs.push({ id: L2, workout_session_id: 'sess-past', exercise_name: 'ForgeLoad QA Cable Row', exercise_id: 'ex-cable', plan_exercise_id: 'pe2', sort_order: 1, target_sets: 2, target_rep_min: 8, target_rep_max: 12, effort: null, user_id: 'u1' });
+  db.exercise_sets.push({ id: 'p-1', exercise_log_id: L1, set_number: 1, reps: 4, weight: 90, rir: 1, set_type: 'working', skipped: false, completed: true, user_id: 'u1' });
+  db.exercise_sets.push({ id: 'p-2', exercise_log_id: L2, set_number: 1, reps: 10, weight: 60, rir: 2, set_type: 'working', skipped: false, completed: true, user_id: 'u1' });
+  db.exercise_sets.push({ id: 'p-3', exercise_log_id: L2, set_number: 2, reps: 9, weight: 60, rir: 2, set_type: 'working', skipped: false, completed: true, user_id: 'u1' });
+}
 seed(process.env.SEED || 'fl01');
 // Phase 4: a long history. u1 has 501 finished workouts with 1,001 Bench Press logs (stored oldest first, so any
 // "first N rows" read sees only old ones); the newest is 205 x 10,10,10. Plus an assisted pull-up that needed MORE
@@ -195,7 +207,7 @@ http.createServer((req, res) => {
     if (u.pathname === '/__reqs') { if (req.method === 'DELETE') { reqLog.length = 0; return send(200, []); } return send(200, reqLog); }
     if (u.pathname === '/__fail') { failWrites = u.searchParams.get('on') === '1'; return send(200, { failWrites }); }
     if (failWrites && u.pathname.startsWith('/rest/v1/') && ['POST', 'PATCH', 'DELETE'].includes(req.method) && !u.pathname.includes('/rpc/')) return send(503, { message: 'Service Unavailable' });
-    if (u.pathname === '/__reset') { const sd = u.searchParams.get('seed') || 'fl01'; if (sd === 'two') seedTwo(); else if (sd === 'long') seedLong(); else seed(sd); reqLog.length = 0; pushCalls.length = 0; delays = []; fails = []; rpcCalls.length = 0; return send(200, { ok: true }); }
+    if (u.pathname === '/__reset') { const sd = u.searchParams.get('seed') || 'fl01'; if (sd === 'two') seedTwo(); else if (sd === 'ux') seedUx(); else if (sd === 'long') seedLong(); else seed(sd); reqLog.length = 0; pushCalls.length = 0; delays = []; fails = []; rpcCalls.length = 0; return send(200, { ok: true }); }
     UID = uidFrom(req.headers.authorization) || 'anon';
     if (u.pathname === '/__push') return send(200, pushCalls);
     if (u.pathname.startsWith('/auth/v1/token')) {

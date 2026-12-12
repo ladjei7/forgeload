@@ -101,6 +101,31 @@ const SCENARIOS = {
   },
 };
 
+SCENARIOS.ux = () => {
+  const r = json(run('ux-logging.cjs', ['gate']));
+  const st = name => r.steps.find(x => x.step.startsWith(name)) ?? {};
+  const confirms = r.steps.filter(x => x.step.startsWith('Confirm at '));
+  const a11y = st('axe:').results ?? [];
+  const synced = st('Reconnected').serverSets ?? [];
+  const errs = r.steps.flatMap(x => x.errors ?? []);
+  return [
+    ['UX-17: Yes at 0, 100, 300, 599, 600, 900 ms after Done logs exactly once, and survives a reload', confirms.length === 6 && confirms.every(c => c.rowLogged && c.savedSets === 1 && c.afterReload), confirms.map(c => [c.yesTappedAt, c.rowLogged, c.savedSets])],
+    ['UX-17: three fast taps on Yes log one set and never undo it', st('Yes tapped three times').rowLogged === true && st('Yes tapped three times').savedSets === 1, st('Yes tapped three times')],
+    ['UX-17: a fast double tap on ✓ is not consent; Change logs nothing', st('✓ tapped twice').promptOpen === true && st('✓ tapped twice').rowLogged === false && st('Change closes').promptOpen === false && st('Change closes').savedSets === 1, [st('✓ tapped twice'), st('Change closes')]],
+    ['UX-01: Finish while the set is being acknowledged waits and finishes', st('Finish tapped while').finished === true && st('Finish tapped while').after?.summary === true && st('Finish tapped while').savedSets === 1, st('Finish tapped while')],
+    ['UX-01: slower than Finish waits: warning, then it clears without another tap', (st('Acknowledgement slower').blocked ?? []).some(t => t.startsWith('Not finished yet')) && !(st('Acknowledgement slower').clearedWithoutTap ?? ['Not finished yet']).some(t => t.startsWith('Not finished yet')) && st('Acknowledgement slower').savedSets === 1, st('Acknowledgement slower')],
+    ['UX-01: a rejected set keeps Retry; nothing is finished until it is saved', st('Server rejects').retryButtons > 0 && st('Server rejects').savedSets === 1 && st('Server rejects').finished === false, st('Server rejects')],
+    ['UX-01: Focus offline never says "saved" for a set only on the device, before or after a refresh', /on this device/.test(st('Focus, offline').exerciseMessage ?? '') && st('Focus, offline').saysAllSavedForExercise === false && /on this device/.test(st('After refresh').exerciseMessage ?? '') && st('After refresh').serverSets === 0, [st('Focus, offline'), st('After refresh')]],
+    ['UX-02: a saved set can be edited from Focus; Cancel keeps the original', st('Focus: saved set has an edit control').editButtons >= 1 && /90×4/.test(st('Edit, then Cancel').chip ?? '') && JSON.stringify(st('Edit, then Cancel').queuedReps) === '[4]', st('Edit, then Cancel')],
+    ['UX-02: the correction saves offline (double tap = one save) with the rest timer still running', /90×3/.test(st('Edit to 90 × 3').chip ?? '') && st('Edit to 90 × 3').timerKeptRunning === true && /90×3/.test(st('After refresh').chip ?? ''), [st('Edit to 90 × 3'), st('After refresh').chip]],
+    ['UX-02: after reconnecting, one set: 90 × 3, RIR and type kept; History shows it once', synced.length === 1 && synced[0].reps === 3 && synced[0].weight === 90 && synced[0].rir === 2 && synced[0].type === 'drop' && st('History after').mentions90x3 === 1 && st('History after').mentions90x4 === 1, { synced, history: st('History after') }],
+    ['UX-03: no nested controls in the progress bar (axe) in Standard/Focus × Deload off/on', a11y.length === 4 && a11y.every(x => x.violations.length === 0 && x.state.progressbar?.interactiveInside === 0 && x.state.progressbar?.text), a11y.map(x => x.violations)],
+    ['UX-03: Focus mode and Deload are switches with a name and state, outside the bar', a11y.every(x => x.state.focus?.role === 'switch' && x.state.focus?.name === 'Focus mode' && x.state.focus?.checked === String(x.focusOn) && x.state.deload?.role === 'switch' && x.state.deload?.name === 'Deload' && x.state.deload?.checked === String(x.deloadOn) && !x.state.focus.insideProgressbar && !x.state.deload.insideProgressbar), a11y.map(x => [x.state.focus, x.state.deload])],
+    ['UX-03: both switches work from the keyboard (Space, Enter)', st('Keyboard toggles').Focus?.toggled === true && st('Keyboard toggles').Deload?.toggled === true, st('Keyboard toggles')],
+    ['No page errors', !r.error && errs.length === 0, r.error ?? errs],
+  ];
+};
+
 const pick = process.argv.slice(2);
 let failed = 0; const lines = [];
 for (const [name, fn] of Object.entries(SCENARIOS)) {
