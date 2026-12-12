@@ -74,18 +74,23 @@ function train(c: Case, order: 'oldest' | 'newest'): Recommendation {
 
 test('the audit file has its 40 cases', () => assert.equal(cases.length, 40));
 
+// Owner decisions that deliberately depart from the audit's expected column (the audit file itself is kept as delivered).
+//  4: targets run high to low (2026-12-11): 100 × 8, 8, 9 still adds the rep to the weakest set, now 9, 9, 8.
+const DECIDED: Record<string, string> = { '4': 'add_reps:100:9,9,8' };
+const expectedOf = (c: Case) => DECIDED[c.id] ?? fmtExpected(c.expected);
+
 for (const c of cases) {
-  test(`case ${c.id} ${c.name}: Home and Train both give ${c.expected}`, () => {
+  test(`case ${c.id} ${c.name}: Home and Train both give ${DECIDED[c.id] ?? c.expected}`, () => {
     const h = fmt(home(c)), t1 = fmt(train(c, 'oldest')), t2 = fmt(train(c, 'newest'));
-    assert.equal(h, fmtExpected(c.expected), `Home: ${h}`);
-    assert.equal(t1, fmtExpected(c.expected), `Train: ${t1}`);
+    assert.equal(h, expectedOf(c), `Home: ${h}`);
+    assert.equal(t1, expectedOf(c), `Train: ${t1}`);
     assert.equal(t2, t1, 'Train result independent of delivery order');
   });
 }
 
-test('exactly one target changed from the audit run: 20 kg + 0.1 kg custom step now gives 20.1 kg', () => {
+test('exactly two targets changed from the audit run: the 0.1 kg custom step and high-to-low order', () => {
   const changed = cases.filter(c => fmt(home(c)) !== c.auditActual).map(c => `${c.id}: ${c.auditActual} -> ${fmt(home(c))}`);
-  assert.deepEqual(changed, ['31: add_weight:20:8,8,8 -> add_weight:20.1:8,8,8']);
+  assert.deepEqual(changed, ['4: add_reps:100:9,8,9 -> add_reps:100:9,9,8', '31: add_weight:20:8,8,8 -> add_weight:20.1:8,8,8']);
 });
 
 test('timed and assisted explanations use the real measure and the change actually applied', () => {

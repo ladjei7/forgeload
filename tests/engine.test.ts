@@ -1,4 +1,4 @@
-// Progression engine v3 (double-3). Numbers in test names refer to the scenario list in the
+// Progression engine v4 (double-4). Numbers in test names refer to the scenario list in the
 // progression brief (section 20). Weights are in the display unit.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -265,7 +265,7 @@ test('61 the engine never changes its input (history stays immutable)', () => {
   run(h, rx(3, 8, 10)); assert.equal(JSON.stringify(h), copy);
 });
 test('62 recommendations carry the strategy and version', () => {
-  const t = run([], rx(3, 8, 10)); assert.equal(t.strategy, 'double'); assert.equal(t.version, 'double-3');
+  const t = run([], rx(3, 8, 10)); assert.equal(t.strategy, 'double'); assert.equal(t.version, 'double-4');
 });
 test('69 a failure inside the engine never blocks logging', () => {
   const broken = { ...barbell, get step(): number { throw new Error('boom'); } };
@@ -421,4 +421,25 @@ test('custom steps: 0.1 kg is used exactly; a step that could never be shown is 
   assert.equal(stepFrom(20, 1, { unit: 'kg', step: 0.1, stepSource: 'user' }), 20.1);
   assert.equal(stepFrom(20, 1, { unit: 'kg', step: 2.5, stepSource: 'equipment' }), 22.5);
   assert.equal(stepFrom(5, -1, { unit: 'lb', step: 10, stepSource: 'user' }), -5); // callers clamp assistance at 0
+});
+
+// ---------- targets run high to low (double-4) ----------
+test('high to low: 55 × 7, 6, 10 gives 10, 7, 7 (the rep goes on the weakest, last set)', () => {
+  const t = run([sess([[55, 7], [55, 6], [55, 10]])], rx(3, 6, 10), dumbbell);
+  assert.equal(t.weight, 55); assert.deepEqual(t.repsBySet, [10, 7, 7]);
+  assert.match(t.short, /\+1 rep on set 3/);
+  assert.ok(t.details.some(d => /55 lb × 7, 6, 10/.test(d)), 'Last time keeps the order logged');
+});
+test('high to low: an already descending log is unchanged', () => {
+  const t = run([sess([[100, 10], [100, 9], [100, 8]])], rx(3, 8, 10));
+  assert.deepEqual(t.repsBySet, [10, 9, 9]);
+});
+test('high to low: an extra set never stands in for a planned one', () => {
+  // 3 planned; the 4th set hit 10 but set 3 did not, so the weight stays.
+  const t = run([sess([[100, 10], [100, 8], [100, 10], [100, 10]])], rx(3, 8, 10));
+  assert.equal(t.action, 'add_reps'); assert.deepEqual(t.repsBySet, [10, 10, 9]);
+});
+test('high to low: timed holds too', () => {
+  const t = run([sess([[0, 30], [0, 45], [0, 40]])], rx(3, 20, 60), plank);
+  assert.deepEqual(t.repsBySet, [45, 40, 35]);
 });

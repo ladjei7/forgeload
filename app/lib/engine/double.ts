@@ -17,7 +17,7 @@ import { stepFrom, stepText, trim } from './loading.ts';
 import { restFor } from './rest.ts';
 import type { ExerciseProfile, PastSession, Prescription, ProgressionStrategy, Recommendation } from './types.ts';
 
-export const DOUBLE_VERSION = 'double-3'; // 3: exact custom steps, realized assistance change, timed first-time wording
+export const DOUBLE_VERSION = 'double-4'; // 4: targets ordered high to low; 3: exact custom steps, realized assistance change, timed first-time wording
 
 /** Per-set targets while holding the weight. Exported for tests. */
 export function holdTargets(prev: number[], rx: Prescription, add: number = RULES.progression.repsAddedPerSession, by = 1): number[] {
@@ -79,9 +79,12 @@ export function recommendDouble(sessions: PastSession[], rx: Prescription, p: Ex
       details: [...read.notes, 'Tip: mark warm-up sets as Warm-up so they are left out next time.'] };
   }
 
-  const W = read.weight, done = read.reps;
+  const W = read.weight, logged = read.reps;
+  // Targets run high to low: at one weight, fatigue makes later sets the weaker ones. Only the planned sets are
+  // reordered (an extra set never stands in for a planned one); "Last time" still shows the order logged.
+  const done = [...logged.slice(0, rx.sets).sort((a, b) => b - a), ...logged.slice(rx.sets)];
   const planned = done.slice(0, rx.sets);
-  const lastLine = `Last time${when ? ` (${when})` : ''}: ${W > 0 || p.load === 'external' ? `${w(W)} × ` : ''}${reps(done)}${p.perDumbbell && W > 0 ? (p.equipmentLabel === 'kettlebells' ? ' (per kettlebell)' : ' (per dumbbell)') : ''}.`;
+  const lastLine = `Last time${when ? ` (${when})` : ''}: ${W > 0 || p.load === 'external' ? `${w(W)} × ` : ''}${reps(logged)}${p.perDumbbell && W > 0 ? (p.equipmentLabel === 'kettlebells' ? ' (per kettlebell)' : ' (per dumbbell)') : ''}.`;
   const details: string[] = [lastLine, ...read.notes];
   const allTop = done.length >= rx.sets && planned.every(r => r >= rx.repMax);
 
