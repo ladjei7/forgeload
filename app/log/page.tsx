@@ -149,6 +149,9 @@ export default function LogPage() {
   // After the lifter confirms, set entry pauses (visibly) until the workout is closed, so nothing lands after the count.
   const [closing, setClosing] = useState(false);
   const closingRef = useRef(false);
+  // Finish and Discard exclude each other: while one is running the other is disabled (and refused, by these refs).
+  const [discarding, setDiscarding] = useState(false);
+  const discardingRef = useRef(false), finishingRef = useRef(false);
   // UX-02: correcting a saved set from Focus, in place. Values are strings as typed.
   const [editing, setEditing] = useState<{ exId: string; idx: number; weight: string; reps: string; rir: string; error?: string } | null>(null);
   const editAt = useRef(0);
@@ -789,7 +792,8 @@ export default function LogPage() {
   }
 
   async function discardWorkout() {
-    if (!session) return;
+    if (!session || discardingRef.current || finishingRef.current || closingRef.current) return;
+    discardingRef.current = true; setDiscarding(true);
     try {
       const { data: logs } = await supabase.from('exercise_logs').select('id').eq('workout_session_id', session.id);
       const ids = (logs ?? []).map(l => (l as { id: string }).id);
@@ -802,6 +806,8 @@ export default function LogPage() {
       setSession(null); await loadPlanDays(planId);
     } catch {
       setError('Could not discard the workout. Try again.');
+    } finally {
+      discardingRef.current = false; setDiscarding(false);
     }
   }
 
@@ -825,17 +831,22 @@ export default function LogPage() {
   }
 
   async function finishWorkout() {
-    if (!session || finishing) return;
+    if (!session || finishingRef.current || closingRef.current || discardingRef.current) return;
     if (doneCount === 0 && orphanSetCount === 0) {
       if (confirm('No sets are logged. Discard this workout?')) await discardWorkout();
       return;
     }
-    setFinishing(true); setFinishBlocked(false); setError('');
+    finishingRef.current = true; setFinishing(true); setFinishBlocked(false); setError('');
     const synced = await settle(8000);
-    setFinishing(false);
+    finishingRef.current = false; setFinishing(false);
     if (!synced && forSession(getState().ops, session.id).length) { setFinishBlocked(true); return; }
-    // The workout as it is now, including anything logged or corrected while Finish waited (R-01).
+    // The workout as it is now, including anything logged, corrected or undone while Finish waited (R-01).
     const { rows, orphans, exercises, deload } = latest.current;
+    // Every set was undone during the wait (legacy sets count as logged): an empty workout is discarded, not finished.
+    if (Object.values(rows).flat().every(r => !r.done) && orphans.every(o => o.sets.length === 0)) {
+      if (confirm('No sets are logged. Discard this workout?')) await discardWorkout();
+      return;
+    }
     const unchecked = Object.values(rows).flat().filter(r => !r.done).length;
     if (unchecked > 0 && !confirm(`${unchecked} set${unchecked === 1 ? '' : 's'} not checked off will be skipped. Finish workout?`)) return;
     // From here to the summary, set entry pauses, so the summary is exactly what was confirmed and saved.
@@ -1034,7 +1045,7 @@ export default function LogPage() {
           <h1 className="truncate text-3xl font-bold">{dayName}</h1>
           <div className="text-sm text-fl-tx2">{plans.find(p => p.id === planId)?.name} · workout {days.findIndex(d => d.id === dayId) + 1} of {days.length}{session && <> · <span className="tabular-nums" aria-label={`Elapsed ${clock(elapsed)}`}>{clock(elapsed)}</span></>}</div>
         </div>
-        {session && <button onClick={finishWorkout} disabled={finishing || closing} aria-busy={finishing || closing} className="h-11 shrink-0 rounded-xl bg-fl-acc px-4 font-bold text-fl-on-acc disabled:opacity-70">{closing ? 'Finishing…' : finishing ? 'Saving…' : 'Finish'}</button>}
+        {session && <button onClick={finishWorkout} disabled={finishing || closing || discarding} aria-busy={finishing || closing} className="h-11 shrink-0 rounded-xl bg-fl-acc px-4 font-bold text-fl-on-acc disabled:opacity-70">{closing ? 'Finishing…' : finishing ? 'Saving…' : 'Finish'}</button>}
       </div>
 
       {session && totalSets > 0 && (
@@ -1442,7 +1453,9 @@ export default function LogPage() {
       )}
 
       {session && (
-        <button onClick={() => { if (confirm('Discard this workout and everything logged in it?')) discardWorkout(); }} className="mt-2 w-full py-3 text-sm text-fl-bad">Discard workout</button>
+        <button type="button" disabled={finishing || closing || discarding} aria-busy={discarding}
+          onClick={() => { if (!finishingRef.current && !closingRef.current && confirm('Discard this workout and everything logged in it?')) void discardWorkout(); }}
+          className="mt-2 w-full py-3 text-sm text-fl-bad disabled:opacity-40">{discarding ? 'Discarding…' : 'Discard workout'}</button>
       )}
 
       {rest && (

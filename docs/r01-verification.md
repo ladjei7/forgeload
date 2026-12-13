@@ -24,11 +24,30 @@ disabled while waiting.
   at the prompt returns to the workout unchanged. A rejected save still holds Finish with Retry (UX-01).
 - `settle` also sends a set logged during its last sync instead of reporting "still saving".
 
+## Follow-up: undo and Discard during Finish (13 Dec)
+
+Independent testing confirmed the fix (2 sets / 1,050 lb in the summary and in History after reload) and found two
+edge cases, both reproduced on `3a2f2a5`:
+
+| Case | `3a2f2a5` | now |
+|---|---|---|
+| Log one set (save held 5 s), Finish, undo it during "Saving…" | prompt "3 sets … skipped"; confirming finished a workout with 0 sets ("Workout done", 0 sets; empty workout in History) | "No sets are logged. Discard this workout?" Cancel: editable workout, nothing stored, and a later Finish works (1 set, 600 lb). Discard: workout removed, no summary, History unchanged |
+| Discard during "Finishing…" (closing held 4 s) | Discard tappable; confirming deleted the workout but the app showed "Workout done, 1 set / 450 lb" | Discard disabled during "Saving…" and "Finishing…"; the workout finishes with its set and is in History |
+| Finish while discarding (delete held 3 s) | Finish tappable; summary shown for a deleted workout | Finish disabled ("Discarding…"); workout removed, no summary |
+| Closing fails | error, editable, Discard enabled | same; Discard then removes the workout |
+
+Changes: after the wait, Finish rechecks whether any logged sets remain (sets in blocks and legacy sets shown under
+"Also saved in this workout"); if none, it shows the existing discard prompt instead of finishing. Finish and Discard
+exclude each other (both buttons disabled and both functions refusing while the other runs); a failed close ends the
+pause and re-enables editing and Discard.
+
+The legacy-set part of the emptiness check is covered by the code path (orphan sets count as logged, as in the summary)
+but not by its own browser fixture.
+
 ## Results
 
-Same script (`tests/e2e/r01-finish.cjs`) on `main` and on this branch. The gate's 8 R-01 checks: 5/8 on `main` (Cancel,
-Retry, failed closing, plain Finish and no page errors already worked), 8/8 here. The full UI gate is 63/63 here (41
-earlier checks for the FL fixes, 14 for UX-01/02/03/17, 8 for R-01). Unit tests 401/401.
+Same script (`tests/e2e/r01-finish.cjs`) on `main`, on `3a2f2a5` and on this branch. The gate's R-01 checks: 5/8 of the
+first eight on `main`; 9/13 on `3a2f2a5` (the 4 undo/Discard checks fail); 13/13 here. Unit tests 401/401.
 
 | Case | `main` | this branch | Saved (both) |
 |---|---|---|---|

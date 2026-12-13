@@ -23,6 +23,22 @@ async function saved() {
     .sort((a, b) => a.block.localeCompare(b.block) || a.set - b.set);
   return { finished: !!sess?.completed_at, sets, volume: sets.reduce((v, s) => v + s.weight * s.reps, 0) };
 }
+/** The workout row itself: 'none' once discarded. */
+async function stored() {
+  const d = await dump();
+  const sess = d.workout_sessions.find(s => s.id !== 'sess-past' && s.user_id === 'u1');
+  if (!sess) return { workout: 'none', sets: 0 };
+  const logs = d.exercise_logs.filter(l => l.workout_session_id === sess.id);
+  return { workout: sess.completed_at ? 'finished' : 'open', sets: d.exercise_sets.filter(x => logs.some(l => l.id === x.exercise_log_id)).length };
+}
+/** History after a reload: how many workouts are listed for today (the seeded one is Dec 8). */
+async function historyToday(p) {
+  if (await p.getByRole('button', { name: 'Done' }).count()) await p.getByRole('button', { name: 'Done' }).click();
+  await p.goto(APP + '/history'); await sleep(2500); await p.reload(); await sleep(3000);
+  const t = (await p.locator('main').evaluate(m => m.textContent)).replace(/\s+/g, ' ');
+  return { workouts: (t.match(/QA – two prescriptions/g) ?? []).length, mentions90x5: (t.match(/90 lb × 5(?!\d)/g) ?? []).length };
+}
+const discardBtn = p => p.getByRole('button', { name: /^(Discard workout|Discarding…)$/ });
 async function open(b) {
   const ctx = await b.newContext({ ...devices['iPhone 13'], viewport: { width: 390, height: 844 } });
   const p = await ctx.newPage(); const errs = []; p.on('pageerror', e => errs.push(e.message));
@@ -157,6 +173,77 @@ const shot = (p, n) => p.screenshot({ path: `/tmp/r01/${label}-${n}.png` }).catc
       await finishBtn(o2.p).click(); await sleep(3000);
       note('Closing fails, then editing and Finish again', { failed, prompts: o2.dialogs, summary: await summary(o2.p), db: await saved(), errors: o2.errs });
       await o2.ctx.close();
+    }
+    // 7. Undo the only set while Finish waits: the workout is empty, so it offers Discard instead of finishing.
+    if (want('undo')) {
+      for (const answer of [false, true]) {
+        await hook('__reset', { seed: 'ux' });
+        const o = await open(b); const { ctx, p, errs, dialogs } = o;
+        await hook('__delay', { table: 'exercise_sets', method: 'POST', ms: 5000, times: 1 });
+        await logRow(p, 'pe1', 0, 90, 5); await sleep(150);
+        o.setAnswer(answer);
+        await finishBtn(p).click(); await sleep(800);
+        await p.locator('#set-pe1-0 button[aria-pressed]').click(); // the ✓ again: undo
+        await shot(p, `undo-saving-${answer ? 'discard' : 'cancel'}`);
+        await sleep(8000);
+        const after = { prompts: [...dialogs], summary: await summary(p), stored: await stored(), editable: await p.locator('#set-pe1-0 input').first().isEditable().catch(() => false), startScreen: await p.getByRole('button', { name: /^Start workout$/ }).count() > 0 };
+        await shot(p, `undo-after-${answer ? 'discard' : 'cancel'}`);
+        let thenFinish = null;
+        if (!answer) { // Cancel: back to the workout; log a set and finish normally.
+          o.setAnswer(true);
+          await logRow(p, 'pe2', 0, 60, 10); await sleep(1500);
+          await finishBtn(p).click(); await sleep(3000);
+          thenFinish = { prompts: dialogs.slice(after.prompts.length), summary: await summary(p), stored: await stored() };
+        }
+        note(`Undo during Saving…, then ${answer ? 'Discard' : 'Cancel'}`, { after, thenFinish, history: await historyToday(p), errors: errs });
+        await ctx.close();
+      }
+    }
+    // 8. Finish and Discard exclude each other; a failed close brings Discard back.
+    if (want('discard')) {
+      await hook('__reset', { seed: 'ux' });
+      { const { ctx, p, errs, dialogs } = await open(b);
+        await logRow(p, 'pe1', 0, 90, 5); await sleep(1500);
+        await hook('__delay', { table: 'workout_sessions', method: 'PATCH', ms: 4000, times: 1 });
+        await finishBtn(p).click(); await sleep(700);
+        const during = { finishLabel: await finishBtn(p).innerText().catch(() => null), discardEnabled: await discardBtn(p).isEnabled().catch(() => null) };
+        const tapped = await discardBtn(p).click({ timeout: 800 }).then(() => true, () => false);
+        await shot(p, 'discard-during-finishing');
+        await sleep(5000);
+        note('Discard tapped during Finishing…', { during, discardTapped: tapped, prompts: dialogs, summary: await summary(p), stored: await stored(), history: await historyToday(p), errors: errs });
+        await ctx.close(); }
+
+      await hook('__reset', { seed: 'ux' });
+      { const { ctx, p, errs, dialogs } = await open(b);
+        await logRow(p, 'pe1', 0, 90, 5); await sleep(1500);
+        await hook('__delay', { table: 'exercise_sets', method: 'POST', ms: 4000, times: 1 });
+        await logRow(p, 'pe2', 0, 60, 10); await sleep(150);
+        await finishBtn(p).click(); await sleep(500);
+        const savingDiscardEnabled = await discardBtn(p).isEnabled().catch(() => null);
+        await sleep(6000);
+        note('Discard while Saving…', { finishLabelSeen: 'Saving…', discardEnabled: savingDiscardEnabled, summary: await summary(p), stored: await stored(), errors: errs });
+        await ctx.close(); }
+
+      await hook('__reset', { seed: 'ux' });
+      { const { ctx, p, errs, dialogs } = await open(b);
+        await logRow(p, 'pe1', 0, 90, 5); await sleep(1500);
+        await hook('__delay', { table: 'workout_sessions', method: 'DELETE', ms: 3000, times: 1 });
+        await discardBtn(p).click(); await sleep(600);
+        const during = { discardLabel: await discardBtn(p).innerText().catch(() => null), finishEnabled: await finishBtn(p).isEnabled().catch(() => null) };
+        await finishBtn(p).click({ timeout: 800 }).catch(() => {});
+        await sleep(4000);
+        note('Finish tapped while discarding', { during, prompts: dialogs, summary: await summary(p), stored: await stored(), startScreen: await p.getByRole('button', { name: /^Start workout$/ }).count() > 0, history: await historyToday(p), errors: errs });
+        await ctx.close(); }
+
+      await hook('__reset', { seed: 'ux' });
+      { const { ctx, p, errs, dialogs } = await open(b);
+        await logRow(p, 'pe1', 0, 90, 5); await sleep(1500);
+        await hook('__failnext', { table: 'workout_sessions', method: 'PATCH', times: 1, status: 500 });
+        await finishBtn(p).click(); await sleep(2500);
+        const failed = { error: (await p.locator('main').innerText()).includes('Could not finish the workout'), discardEnabled: await discardBtn(p).isEnabled().catch(() => null), editable: await p.locator('#set-pe2-0 input').first().isEditable().catch(() => false), stored: await stored() };
+        await discardBtn(p).click(); await sleep(3000);
+        note('Closing fails, then Discard', { failed, prompts: dialogs, summary: await summary(p), stored: await stored(), startScreen: await p.getByRole('button', { name: /^Start workout$/ }).count() > 0, history: await historyToday(p), errors: errs });
+        await ctx.close(); }
     }
     // 5. Ordinary Finish: all sets logged and saved, one tap, no prompt.
     if (want('plain')) {
