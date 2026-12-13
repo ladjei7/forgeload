@@ -39,7 +39,7 @@ async function historyToday(p) {
   return { workouts: (t.match(/QA – two prescriptions/g) ?? []).length, mentions90x5: (t.match(/90 lb × 5(?!\d)/g) ?? []).length };
 }
 const discardBtn = p => p.getByRole('button', { name: /^(Discard workout|Discarding…)$/ });
-async function open(b) {
+async function open(b, { resume = false } = {}) {
   const ctx = await b.newContext({ ...devices['iPhone 13'], viewport: { width: 390, height: 844 } });
   const p = await ctx.newPage(); const errs = []; p.on('pageerror', e => errs.push(e.message));
   const dialogs = []; let answer = true;
@@ -47,7 +47,7 @@ async function open(b) {
   await p.goto(APP + '/login'); await sleep(1200);
   await p.locator('input[type=email]').fill('t@example.com'); await p.locator('input[type=password]').fill('pw'); await p.locator('input[type=password]').press('Enter'); await sleep(2500);
   await p.goto(APP + '/log'); await sleep(2500);
-  await p.getByRole('button', { name: /^Start workout$/ }).click(); await sleep(2500);
+  if (!resume) { await p.getByRole('button', { name: /^Start workout$/ }).click(); await sleep(2500); } else await sleep(1000);
   return { ctx, p, errs, dialogs, setAnswer: v => { answer = v; } };
 }
 async function logRow(p, block, i, w, r) {
@@ -244,6 +244,33 @@ const shot = (p, n) => p.screenshot({ path: `/tmp/r01/${label}-${n}.png` }).catc
         await discardBtn(p).click(); await sleep(3000);
         note('Closing fails, then Discard', { failed, prompts: dialogs, summary: await summary(p), stored: await stored(), startScreen: await p.getByRole('button', { name: /^Start workout$/ }).count() > 0, history: await historyToday(p), errors: errs });
         await ctx.close(); }
+    }
+    // 9. Legacy-only workout: sets under "Also saved in this workout" count in Total lifted, once.
+    if (want('legacy')) {
+      for (const variant of ['plain', 'undo']) {
+        await hook('__reset', { seed: 'uxlegacy' });
+        const o = await open(b, { resume: true }); const { ctx, p, errs, dialogs } = o;
+        const shown = { alsoSaved: (await p.locator('main').innerText()).includes('Also saved in this workout'), legacyRows: ((await p.locator('main').innerText()).match(/(80|60) lb × (5|10|9)/g) ?? []).length };
+        if (variant === 'undo') {
+          // One newer set, its save held ~5 s; Finish; undo it while "Saving…".
+          await hook('__delay', { table: 'exercise_sets', method: 'POST', ms: 5000, times: 1 });
+          await logRow(p, 'pe1', 0, 90, 5); await sleep(150);
+          await finishBtn(p).click(); await sleep(800);
+          await p.locator('#set-pe1-0 button[aria-pressed]').click();
+          await sleep(8000);
+        } else {
+          await finishBtn(p).click(); await sleep(3500);
+        }
+        const sum = await summary(p); await shot(p, `legacy-${variant}-summary`);
+        const st = await stored();
+        if (await p.getByRole('button', { name: 'Done' }).count()) await p.getByRole('button', { name: 'Done' }).click();
+        await p.goto(APP + '/history'); await sleep(2500); await p.reload(); await sleep(3000);
+        const t = (await p.locator('main').evaluate(m => m.textContent)).replace(/\s+/g, ' ');
+        const hist = { '80 lb × 5': (t.match(/80 lb × 5(?!\d)/g) ?? []).length, '60 lb × 10': (t.match(/60 lb × 10(?!\d)/g) ?? []).length, '60 lb × 9': (t.match(/60 lb × 9(?!\d)/g) ?? []).length, '90 lb × 5': (t.match(/90 lb × 5(?!\d)/g) ?? []).length, volume1540: /1,540/.test(t) };
+        await shot(p, `legacy-${variant}-history`);
+        note(`Legacy-only workout, ${variant === 'plain' ? 'ordinary Finish' : 'undo the only newer set during Saving…'}`, { shown, prompts: dialogs, summary: sum, stored: st, history: hist, errors: errs });
+        await ctx.close();
+      }
     }
     // 5. Ordinary Finish: all sets logged and saved, one tap, no prompt.
     if (want('plain')) {

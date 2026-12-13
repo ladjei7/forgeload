@@ -61,6 +61,16 @@ function seedUx() {
   db.exercise_sets.push({ id: 'p-2', exercise_log_id: L2, set_number: 1, reps: 10, weight: 60, rir: 2, set_type: 'working', skipped: false, completed: true, user_id: 'u1' });
   db.exercise_sets.push({ id: 'p-3', exercise_log_id: L2, set_number: 2, reps: 9, weight: 60, rir: 2, set_type: 'working', skipped: false, completed: true, user_id: 'u1' });
 }
+// Volume follow-up: seed "ux" plus an OPEN workout today whose only sets are legacy ones (no block recorded) for the lift
+// that appears in two blocks, so they can't be placed and show under "Also saved in this workout": 80 x 5, 60 x 10, 60 x 9.
+function seedUxLegacy() {
+  seedUx();
+  const now = new Date(Date.now() - 20 * 60000).toISOString();
+  db.workout_sessions.push({ id: 'sess-open', workout_day_id: 'd1', session_date: now.slice(0, 10), started_at: now, completed_at: null, is_deload: false, day_name: 'QA – two prescriptions', user_id: 'u1', created_at: now });
+  const L = 'bbbbbbbb-0000-4000-8000-000000000003';
+  db.exercise_logs.push({ id: L, workout_session_id: 'sess-open', exercise_name: 'ForgeLoad QA Cable Row', exercise_id: 'ex-cable', plan_exercise_id: null, sort_order: 0, target_sets: 3, target_rep_min: 8, target_rep_max: 12, effort: null, user_id: 'u1' });
+  [[80, 5], [60, 10], [60, 9]].forEach(([w, r], i) => db.exercise_sets.push({ id: `lg-${i + 1}`, exercise_log_id: L, set_number: i + 1, reps: r, weight: w, rir: null, set_type: 'working', skipped: false, completed: true, user_id: 'u1' }));
+}
 seed(process.env.SEED || 'fl01');
 // Phase 4: a long history. u1 has 501 finished workouts with 1,001 Bench Press logs (stored oldest first, so any
 // "first N rows" read sees only old ones); the newest is 205 x 10,10,10. Plus an assisted pull-up that needed MORE
@@ -207,7 +217,7 @@ http.createServer((req, res) => {
     if (u.pathname === '/__reqs') { if (req.method === 'DELETE') { reqLog.length = 0; return send(200, []); } return send(200, reqLog); }
     if (u.pathname === '/__fail') { failWrites = u.searchParams.get('on') === '1'; return send(200, { failWrites }); }
     if (failWrites && u.pathname.startsWith('/rest/v1/') && ['POST', 'PATCH', 'DELETE'].includes(req.method) && !u.pathname.includes('/rpc/')) return send(503, { message: 'Service Unavailable' });
-    if (u.pathname === '/__reset') { const sd = u.searchParams.get('seed') || 'fl01'; if (sd === 'two') seedTwo(); else if (sd === 'ux') seedUx(); else if (sd === 'long') seedLong(); else seed(sd); reqLog.length = 0; pushCalls.length = 0; delays = []; fails = []; rpcCalls.length = 0; return send(200, { ok: true }); }
+    if (u.pathname === '/__reset') { const sd = u.searchParams.get('seed') || 'fl01'; if (sd === 'two') seedTwo(); else if (sd === 'ux') seedUx(); else if (sd === 'uxlegacy') seedUxLegacy(); else if (sd === 'long') seedLong(); else seed(sd); reqLog.length = 0; pushCalls.length = 0; delays = []; fails = []; rpcCalls.length = 0; return send(200, { ok: true }); }
     UID = uidFrom(req.headers.authorization) || 'anon';
     if (u.pathname === '/__push') return send(200, pushCalls);
     if (u.pathname.startsWith('/auth/v1/token')) {

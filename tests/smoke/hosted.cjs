@@ -81,7 +81,7 @@ const RPC = { create_plan: { p_request_id: null, p_name: null, p_current: false,
     await p.waitForURL(u => !u.pathname.startsWith('/login'), { timeout: 20000 }).catch(() => {});
     check('Signs in', !p.url().includes('/login'), p.url());
     const bad = /Couldn.t load|didn.t load|Something went wrong|Could not load/;
-    for (const [path, expect] of [['/', /UP NEXT|Start with a plan|IN PROGRESS/i], ['/log', /Start workout|Workout in progress|Start a workout/i], ['/plan', /Your plan/], ['/progress', /Progress/], ['/history', /All workouts/], ['/settings', /SIGNED IN|Signed in|Sign out/i]]) {
+    for (const [path, expect] of [['/', /UP NEXT|Start with a plan|IN PROGRESS/i], ['/log', /Start workout|Workout in progress|Start a workout/i], ['/plan', /Your plan/], ['/progress', /Progress/], ['/history', /All workouts/], ['/library', /Library\s*\n?\s*\+ New/], ['/settings', /SIGNED IN|Signed in|Sign out/i]]) {
       await p.goto(`${BASE}${path}`, { waitUntil: 'networkidle' }); await p.waitForTimeout(1500);
       const t = await p.locator('main').innerText().catch(() => '');
       check(`Opens ${path}`, expect.test(t) && !bad.test(t), t.split('\n').filter(Boolean).slice(0, 3).join(' | '));
