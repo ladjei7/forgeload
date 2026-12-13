@@ -142,6 +142,13 @@ export default function LogPage() {
   // so it disappears on its own once those sets reach the account.
   const [finishBlocked, setFinishBlocked] = useState(false);
   const [finishing, setFinishing] = useState(false);
+  // R-01: Finish waits for saves, and sets can still be logged or corrected meanwhile. So the prompt and summary are
+  // built from the workout as it is after the wait (this ref), never from the render where Finish was tapped.
+  const latest = useRef({ rows: {} as Record<string, SetRow[]>, orphans: [] as Orphan[], exercises: [] as PlanEx[], deload: false });
+  useEffect(() => { latest.current = { rows, orphans, exercises, deload }; }, [rows, orphans, exercises, deload]);
+  // After the lifter confirms, set entry pauses (visibly) until the workout is closed, so nothing lands after the count.
+  const [closing, setClosing] = useState(false);
+  const closingRef = useRef(false);
   // UX-02: correcting a saved set from Focus, in place. Values are strings as typed.
   const [editing, setEditing] = useState<{ exId: string; idx: number; weight: string; reps: string; rir: string; error?: string } | null>(null);
   const editAt = useRef(0);
@@ -623,6 +630,7 @@ export default function LogPage() {
 
   /** Mark this workout as a deload (or not). Saved through the outbox, so it works offline. Never blocks logging. */
   function toggleDeload(on: boolean) {
+    if (closingRef.current) return; // the workout is being closed with the Deload setting it was confirmed with
     setDeload(on);
     if (!on && deloadWeek) { setDeloadWeek(false); setOwn(ACCOUNT.deloadUntil, null); void savePrefs({ deload_until: null }); }
     if (session) { addOp({ opId: newId(), kind: 'deload', sessionId: session.id, at: clockNow(), isDeload: on }); void syncNow(); }
@@ -689,7 +697,7 @@ export default function LogPage() {
    *  saved. `group`: Focus's big button, which stays in place while the set under it changes (see lib/tapGuard). */
   async function toggleSet(ex: PlanEx, i: number, confirmed = false, group?: string) {
     unlockAudio(); // a tap: lets the rest-end beep play later
-    if (!session) return;
+    if (!session || closingRef.current) return;
     const key = `${ex.id}:${i}`;
     const t0 = clockNow();
     if (!taps.current.allow(key, confirmed ? 'confirm' : 'toggle', t0, group)) return; // double taps: see lib/tapGuard
@@ -731,7 +739,7 @@ export default function LogPage() {
    *  whatever the editor shows, which starts as the saved one. Queued like any set, so it survives no signal and a
    *  refresh, and replaces a not-yet-sent version of the same set. The rest timer is left alone. */
   function saveEdit(ex: PlanEx) {
-    if (!session || !editing || editing.exId !== ex.id) return;
+    if (!session || !editing || editing.exId !== ex.id || closingRef.current) return;
     const now = clockNow();
     if (now - editAt.current < 600) return; // a double tap on Save is one save
     const row = rowsRef.current[ex.id]?.[editing.idx];
@@ -801,12 +809,16 @@ export default function LogPage() {
   async function settle(ms: number): Promise<boolean> {
     const end = clockNow() + ms;
     let ok = await syncNow();
-    while (!ok && getState().syncing && clockNow() < end) {
-      await new Promise<void>(res => {
-        let over = false; const stop = () => { if (over) return; over = true; un(); clearTimeout(tm); res(); };
-        const un = subscribe(() => { if (!getState().syncing) stop(); });
-        const tm = setTimeout(stop, Math.max(0, end - clockNow()));
-      });
+    while (!ok && clockNow() < end) {
+      const st = getState();
+      if (st.syncing) {
+        await new Promise<void>(res => {
+          let over = false; const stop = () => { if (over) return; over = true; un(); clearTimeout(tm); res(); };
+          const un = subscribe(() => { if (!getState().syncing) stop(); });
+          const tm = setTimeout(stop, Math.max(0, end - clockNow()));
+        });
+      } else if (!st.online || !st.ops.length || st.ops.some(o => o.failed)) break; // waiting won't help: say so
+      else await new Promise(r => setTimeout(r, 400)); // a set logged during the last sync: send it too
       ok = await syncNow();
     }
     return ok;
@@ -822,14 +834,20 @@ export default function LogPage() {
     const synced = await settle(8000);
     setFinishing(false);
     if (!synced && forSession(getState().ops, session.id).length) { setFinishBlocked(true); return; }
-    const unchecked = Object.values(rows).flat().length - doneCount;
+    // The workout as it is now, including anything logged or corrected while Finish waited (R-01).
+    const { rows, orphans, exercises, deload } = latest.current;
+    const unchecked = Object.values(rows).flat().filter(r => !r.done).length;
     if (unchecked > 0 && !confirm(`${unchecked} set${unchecked === 1 ? '' : 's'} not checked off will be skipped. Finish workout?`)) return;
+    // From here to the summary, set entry pauses, so the summary is exactly what was confirmed and saved.
+    closingRef.current = true; setClosing(true);
+    const reopen = (msg: string) => { closingRef.current = false; setClosing(false); setError(msg); };
+    if (!(await settle(8000)) && forSession(getState().ops, session.id).length) { closingRef.current = false; setClosing(false); setFinishBlocked(true); return; }
     try {
       const { error: err } = await supabase.from('workout_sessions')
         .update({ completed_at: new Date().toISOString() }).eq('id', session.id);
       if (err) throw err;
     } catch {
-      setError('Could not finish the workout. Your sets are saved. Check your connection and try again.');
+      reopen('Could not finish the workout. Your sets are saved. Check your connection and try again.');
       return;
     }
     // Summary. Volume is plain weight x reps; it is not a measure of strength or muscle gain.
@@ -864,6 +882,7 @@ export default function LogPage() {
     setSummary({ dayName, minutes, exercises: exCount, sets, volume: Math.round(volume), prs, firstTime });
     setOwn(LS.draft(session.id), null); stopRest();
     setSession(null);
+    closingRef.current = false; setClosing(false);
     await loadPlanDays(planId);
   }
 
@@ -1004,8 +1023,8 @@ export default function LogPage() {
   }
 
   const deloadChip = (
-    <button type="button" role="switch" aria-checked={deload} aria-label="Deload" onClick={() => toggleDeload(!deload)}
-      className={`h-9 rounded-full px-3 text-xs font-semibold ${deload ? 'bg-fl-acc text-fl-on-acc' : 'border border-fl-field text-fl-tx'}`}>{deload ? 'Deload on' : 'Deload'}</button>
+    <button type="button" role="switch" aria-checked={deload} aria-label="Deload" disabled={closing} onClick={() => toggleDeload(!deload)}
+      className={`h-9 rounded-full px-3 text-xs font-semibold disabled:opacity-50 ${deload ? 'bg-fl-acc text-fl-on-acc' : 'border border-fl-field text-fl-tx'}`}>{deload ? 'Deload on' : 'Deload'}</button>
   );
   return (
     <main className={`mx-auto max-w-xl px-4 pt-4 text-fl-tx ${rest ? 'pb-64' : 'pb-44'}`}>
@@ -1015,7 +1034,7 @@ export default function LogPage() {
           <h1 className="truncate text-3xl font-bold">{dayName}</h1>
           <div className="text-sm text-fl-tx2">{plans.find(p => p.id === planId)?.name} · workout {days.findIndex(d => d.id === dayId) + 1} of {days.length}{session && <> · <span className="tabular-nums" aria-label={`Elapsed ${clock(elapsed)}`}>{clock(elapsed)}</span></>}</div>
         </div>
-        {session && <button onClick={finishWorkout} disabled={finishing} aria-busy={finishing} className="h-11 shrink-0 rounded-xl bg-fl-acc px-4 font-bold text-fl-on-acc disabled:opacity-70">{finishing ? 'Saving…' : 'Finish'}</button>}
+        {session && <button onClick={finishWorkout} disabled={finishing || closing} aria-busy={finishing || closing} className="h-11 shrink-0 rounded-xl bg-fl-acc px-4 font-bold text-fl-on-acc disabled:opacity-70">{closing ? 'Finishing…' : finishing ? 'Saving…' : 'Finish'}</button>}
       </div>
 
       {session && totalSets > 0 && (
@@ -1110,6 +1129,8 @@ export default function LogPage() {
         );
       })()}
 
+      {closing && <p role="status" className="mb-2 text-sm text-fl-tx2">Finishing your workout. Logging is paused for a moment.</p>}
+      <div inert={closing} aria-busy={closing} className={closing ? 'opacity-60' : undefined}>
       {/* The refs here are read only inside tap handlers (toggleSet), never while rendering. */}
       {/* eslint-disable-next-line react-hooks/refs -- false positive: handlers, not render */}
       {exercises.map(ex => {
@@ -1396,6 +1417,7 @@ export default function LogPage() {
           </section>
         );
       })}
+      </div>
 
       {session && orphans.length > 0 && (
         // Sets saved in this workout that can't be placed in one of today's blocks. Shown and counted, never hidden or guessed.
