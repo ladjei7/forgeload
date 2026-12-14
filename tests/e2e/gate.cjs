@@ -126,6 +126,28 @@ SCENARIOS.ux = () => {
   ];
 };
 
+SCENARIOS.r01 = () => {
+  const r = json(run('r01-finish.cjs', ['gate']));
+  const st = name => r.steps.find(x => x.step.startsWith(name)) ?? {};
+  const d = st('Set logged while'), c = st('Saved set corrected'), k = st('Cancel at the prompt'), t = st('Rejected save'), q = st('Logging paused'), f = st('Closing fails'), pl = st('Plain Finish');
+  const errs = r.steps.flatMap(x => x.errors ?? []);
+  return [
+    ['R-01: a set logged while Finish waits is in the prompt (1 skipped), the summary (2 sets, 1,050 lb), the record and History', d.acceptedDuringWait === true && JSON.stringify(d.prompts) === JSON.stringify(['1 set not checked off will be skipped. Finish workout?']) && d.summary?.sets === 2 && d.summary?.totalLifted === '1,050' && d.db?.finished && d.db?.sets?.length === 2 && d.db?.volume === 1050 && d.history?.['90 lb × 5'] === 1 && d.history?.['60 lb × 10'] === 2, d],
+    ['R-01: a set corrected while Finish waits: summary, record and History agree (3 sets, 1,410 lb)', c.corrected === true && c.summary?.sets === 3 && c.summary?.totalLifted === '1,410' && c.db?.volume === 1410 && c.history?.['90 lb × 3'] === 1 && c.history?.['90 lb × 5'] === 0, c],
+    ['R-01: Cancel at the prompt keeps every set and an editable workout; Finish later counts all', k.afterCancel?.summary === null && k.afterCancel?.editable === true && k.afterCancel?.db?.sets?.length === 2 && !k.afterCancel?.db?.finished && k.summary?.sets === 3 && k.db?.volume === 1590, k],
+    ['R-01: a rejected save holds Finish; Retry, then Finish works', t.held?.finished === false && /could not be saved/.test(t.held?.warning ?? '') && t.summary?.sets === 1 && t.db?.sets?.length === 1, t],
+    ['R-01: after confirming, logging visibly pauses until the workout is closed; nothing lands after the count', q.during?.finishLabel === 'Finishing…' && q.during?.notice === true && q.during?.couldTapLog === false && q.during?.inert === true && q.summary?.sets === 1 && q.db?.sets?.length === 1, q],
+    ['R-01: if closing fails, editing comes back and Finish again counts the new set', f.failed?.error === true && f.failed?.rowEditable === true && f.failed?.finished === false && f.summary?.sets === 2 && f.summary?.totalLifted === '1,050' && f.db?.volume === 1050, f],
+    ['R-01: undo the only set during Saving…: the discard prompt, not a skip prompt; Cancel returns to an editable workout that finishes normally', (() => { const u = st('Undo during Saving…, then Cancel'); return JSON.stringify(u.after?.prompts) === JSON.stringify(['No sets are logged. Discard this workout?']) && u.after?.summary === null && u.after?.stored?.workout === 'open' && u.after?.stored?.sets === 0 && u.after?.editable === true && u.thenFinish?.summary?.sets === 1 && u.thenFinish?.summary?.totalLifted === '600' && u.thenFinish?.stored?.workout === 'finished' && u.history?.workouts === 2; })(), st('Undo during Saving…, then Cancel')],
+    ['R-01: undo the only set during Saving…, then Discard: no summary, no stored workout, nothing new in History', (() => { const u = st('Undo during Saving…, then Discard'); return JSON.stringify(u.after?.prompts) === JSON.stringify(['No sets are logged. Discard this workout?']) && u.after?.summary === null && u.after?.stored?.workout === 'none' && u.after?.startScreen === true && u.history?.workouts === 1; })(), st('Undo during Saving…, then Discard')],
+    ['R-01: Discard is disabled during Saving… and Finishing…; the workout finishes with its sets and shows in History', (() => { const x = st('Discard tapped during Finishing…'), y = st('Discard while Saving…'); return x.during?.finishLabel === 'Finishing…' && x.during?.discardEnabled === false && x.discardTapped === false && x.prompts?.length === 1 && x.summary?.sets === 1 && x.stored?.workout === 'finished' && x.stored?.sets === 1 && x.history?.workouts === 2 && x.history?.mentions90x5 === 1 && y.discardEnabled === false && y.summary?.sets === 2 && y.summary?.totalLifted === '1,050' && y.stored?.workout === 'finished'; })(), [st('Discard tapped during Finishing…'), st('Discard while Saving…')]],
+    ['R-01: Finish is disabled while discarding; the workout is gone and no summary shows', (() => { const x = st('Finish tapped while discarding'); return x.during?.discardLabel === 'Discarding…' && x.during?.finishEnabled === false && x.prompts?.length === 1 && x.summary === null && x.stored?.workout === 'none' && x.startScreen === true && x.history?.workouts === 1; })(), st('Finish tapped while discarding')],
+    ['R-01: if closing fails, editing and Discard come back; Discard then removes the workout', (() => { const x = st('Closing fails, then Discard'); return x.failed?.error === true && x.failed?.discardEnabled === true && x.failed?.editable === true && x.failed?.stored?.workout === 'open' && x.summary === null && x.stored?.workout === 'none' && x.startScreen === true && x.history?.workouts === 1; })(), st('Closing fails, then Discard')],
+    ['R-01: ordinary Finish: one tap, no prompt, 3 sets, 1,590 lb', pl.prompts?.length === 0 && pl.summary?.sets === 3 && pl.summary?.totalLifted === '1,590' && pl.db?.volume === 1590, pl],
+    ['No page errors', !r.error && errs.length === 0, r.error ?? errs],
+  ];
+};
+
 const pick = process.argv.slice(2);
 let failed = 0; const lines = [];
 for (const [name, fn] of Object.entries(SCENARIOS)) {
