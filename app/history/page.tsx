@@ -105,8 +105,9 @@ export default function HistoryPage() {
   function previousWork(sessionIndex: number, log: ExerciseLog) {
     for (const older of sessions.slice(sessionIndex + 1)) {
       if (older.is_deload) continue; // compare with real training, not a planned light week
-      const l = (log.plan_exercise_id && older.exercise_logs.find(x => x.plan_exercise_id === log.plan_exercise_id)) || older.exercise_logs.find(x => x.exercise_name === log.exercise_name);
-      if (l && l.exercise_sets.length) return workOf(l)?.value ?? null;
+      const logged = older.exercise_logs.filter(x => x.exercise_sets.length); // an entry with no sets is not a past result (#7)
+      const l = (log.plan_exercise_id && logged.find(x => x.plan_exercise_id === log.plan_exercise_id)) || logged.find(x => x.exercise_name === log.exercise_name);
+      if (l) return workOf(l)?.value ?? null;
     }
     return null;
   }
@@ -146,8 +147,10 @@ export default function HistoryPage() {
                 {setCount > 0 && ` · ${setCount} ${setCount === 1 ? 'set' : 'sets'}`}
               </p>
 
-              <ul className="mt-3 divide-y divide-fl-line border-t border-fl-line">
-                {session.exercise_logs.map(log => {
+              {/* An exercise entry with no sets (e.g. its only set was undone) is not shown, and never gets a trend (#7). */}
+              {setCount === 0 && <p className="mt-3 border-t border-fl-line pt-3 text-sm text-fl-tx2">No sets logged</p>}
+              <ul className="mt-3 divide-y divide-fl-line border-t border-fl-line empty:hidden">
+                {session.exercise_logs.filter(log => log.exercise_sets.length > 0).map(log => {
                   const kind = kindOf(log);
                   const work = workOf(log);
                   const trend = session.is_deload || !work ? null : getTrend(work.value, previousWork(sessionIndex, log));

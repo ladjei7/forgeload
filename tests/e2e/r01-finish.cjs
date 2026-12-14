@@ -59,7 +59,7 @@ const finishBtn = p => p.getByRole('button', { name: /^(Finish|Saving…|Finishi
 async function summary(p) {
   const t = await p.locator('main').innerText().catch(() => '');
   if (!/Workout done/.test(t)) return null;
-  return { sets: +(t.match(/SETS\s*\n\s*(\d+)/i)?.[1] ?? NaN), totalLifted: t.match(/Total lifted: ([\d,]+) lb/)?.[1] ?? null };
+  return { exercises: +(t.match(/EXERCISES\s*\n\s*(\d+)/i)?.[1] ?? NaN), sets: +(t.match(/SETS\s*\n\s*(\d+)/i)?.[1] ?? NaN), totalLifted: t.match(/Total lifted: ([\d,]+) lb/)?.[1] ?? null, records: (t.match(/New best|Personal best|record/gi) ?? []).length };
 }
 /** After Done, History (reloaded) for this workout: the sets it lists. The seeded earlier workout is Dec 8. */
 async function history(p) {
@@ -289,6 +289,39 @@ const shot = (p, n) => p.screenshot({ path: `/tmp/r01/${label}-${n}.png` }).catc
           history: { assist: /40 lb assist(?:ance)? × 8/.test(t), row: (t.match(/60 lb × 10(?!\d)/g) ?? []).length, pullUpListed: /Assisted Pull-up/.test(t) }, errors: errs });
         await ctx.close();
       }
+    }
+    // 11. (#6) Older (legacy) and newer sets for the same lift: one exercise, every set counted once.
+    if (want('mixed')) {
+      await hook('__reset', { seed: 'uxlegacy' });
+      const { ctx, p, errs, dialogs } = await open(b, { resume: true });
+      await logRow(p, 'pe1', 0, 90, 5); await sleep(1800);
+      await finishBtn(p).click(); await sleep(3500);
+      const sum = await summary(p); await shot(p, 'mixed-summary');
+      const st = await stored();
+      if (await p.getByRole('button', { name: 'Done' }).count()) await p.getByRole('button', { name: 'Done' }).click();
+      await p.goto(APP + '/history'); await sleep(2500); await p.reload(); await sleep(3000);
+      const t = (await p.locator('main').evaluate(m => m.textContent)).replace(/\s+/g, ' ');
+      note('Older and newer sets for the same lift', { prompts: dialogs, summary: sum, stored: st, history: { '90 lb × 5': (t.match(/90 lb × 5(?!\d)/g) ?? []).length, '80 lb × 5': (t.match(/80 lb × 5(?!\d)/g) ?? []).length }, errors: errs });
+      await shot(p, 'mixed-history');
+      await ctx.close();
+    }
+    // 12. (#7) Undo the only set in a block: History after reload has no empty entry and no trend arrow for it.
+    if (want('emptyblock')) {
+      await hook('__reset', { seed: 'uxlegacy' });
+      const { ctx, p, errs, dialogs } = await open(b, { resume: true });
+      await logRow(p, 'pe1', 0, 90, 5); await sleep(1800);
+      await p.locator('#set-pe1-0 button[aria-pressed]').click(); await sleep(1800); // undo, after it was saved
+      await finishBtn(p).click(); await sleep(3500);
+      const sum = await summary(p);
+      const d = await dump();
+      const sess = d.workout_sessions.find(x => x.id === 'sess-open');
+      const emptyLogsStored = d.exercise_logs.filter(l => l.workout_session_id === sess?.id && !d.exercise_sets.some(x => x.exercise_log_id === l.id)).length;
+      if (await p.getByRole('button', { name: 'Done' }).count()) await p.getByRole('button', { name: 'Done' }).click();
+      await p.goto(APP + '/history'); await sleep(2500); await p.reload(); await sleep(3000);
+      const card = await p.evaluate(() => { const c = document.querySelector('main section'); return c ? { text: c.textContent.replace(/\s+/g, ' '), entries: c.querySelectorAll("h3").length, arrows: [...c.querySelectorAll('[aria-hidden="true"]')].map(e => e.textContent).filter(x => /[↑↓→]/.test(x)) } : null; });
+      await shot(p, 'emptyblock-history');
+      note('Undo the only set in a block', { prompts: dialogs, summary: sum, emptyLogsStored, historyCard: card && { entries: card.entries, noSetsLogged: card.text.includes('No sets logged'), arrows: card.arrows, sets: card.text.match(/· (\d+) sets?/)?.[1] ?? null }, errors: errs });
+      await ctx.close();
     }
     // 5. Ordinary Finish: all sets logged and saved, one tap, no prompt.
     if (want('plain')) {

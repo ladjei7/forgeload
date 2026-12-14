@@ -27,7 +27,7 @@ import { loadScheduleState } from '../lib/scheduleData';
 import { pickCurrent, setCurrentPlan } from '../lib/currentPlan';
 import { localDateString } from '../lib/dates';
 import { newId, overlay, forSession, type Op, type Effort } from '../lib/outbox';
-import { identityOf, occurrenceLogId, assignLogs, placeSets, prescriptionText, type Unassigned } from '../lib/occurrence';
+import { identityOf, normalizeName, occurrenceLogId, assignLogs, placeSets, prescriptionText, type Unassigned } from '../lib/occurrence';
 import { readWithOccurrenceColumns } from '../lib/schemaCompat';
 import { getUnit, show, toLb, stepFor, longName, label as unitLabel, type Unit } from '../lib/units';
 import { ensureInit, getState, subscribe, addOp, dropSession, syncNow } from '../lib/outboxSync';
@@ -895,15 +895,30 @@ export default function LogPage() {
     // Sets under "Also saved in this workout" (legacy sets, or sets for exercises no longer in the plan): same rule,
     // judged by that exercise's own tracking (loaded with the workout), otherwise by its sets. Weights are already in
     // the display unit, like the rows.
+    // They belong to the same lift as a block with the same exercise (#6): one exercise, one best set to compare. A
+    // legacy set with no exercise id joins the block whose exercise has the same name, if exactly one does.
+    const orphanKey = (o: Orphan) => {
+      if (o.exerciseId) return identityOf({ exercise_id: o.exerciseId, exercise_name: o.name });
+      const same = [...new Set(exercises.filter(e => normalizeName(e.exercise_name) === normalizeName(o.name)).map(identityOf))];
+      return same.length === 1 ? same[0] : identityOf({ exercise_id: null, exercise_name: o.name });
+    };
+    const orphanTracking: Record<string, string | null> = {};
+    const orphanWeights: Record<string, { weight: number }[]> = {};
     for (const o of orphans) {
-      const weighted = measureOf(o.tracking ?? (o.exerciseId ? meta[o.exerciseId]?.tracking : null), o.sets) === 'load';
-      for (const x of o.sets) add(identityOf({ exercise_id: null, exercise_name: o.name }), o.name, x.weight, x.reps, x.id, null, weighted);
+      const key = orphanKey(o), tracking = o.tracking ?? (o.exerciseId ? meta[o.exerciseId]?.tracking ?? null : null);
+      orphanTracking[key] ??= tracking; (orphanWeights[key] ??= []).push(...o.sets.map(x => ({ weight: x.weight })));
+      const weighted = measureOf(tracking, o.sets) === 'load';
+      for (const x of o.sets) add(key, o.name, x.weight, x.reps, x.id, null, weighted);
     }
     const exCount = lifts.size;
     for (const [key, lift] of lifts) {
       const ex = exercises.find(e => identityOf(e) === key);
       const before = bestSet[key];
-      const kind = ex ? kindOf(ex, rows[ex.id] ?? []) : measureOf(null, lift.sets);
+      // A lift with sets in a block is measured as before; a lift with only older sets (or both) also uses those sets'
+      // tracking and weights, so a lift seen only under "Also saved" is never misread as bodyweight.
+      const kind = ex && !orphanWeights[key] ? kindOf(ex, rows[ex.id] ?? [])
+        : measureOf((ex?.exercise_id ? meta[ex.exercise_id]?.tracking : null) ?? orphanTracking[key] ?? null,
+          [...(ex ? (rows[ex.id] ?? []).filter(r => r.done).map(r => ({ weight: parseFloat(r.weight) || 0 })) : []), ...(orphanWeights[key] ?? [])]);
       const top = bestOf(kind, lift.sets);
       // A record only when this workout beat the best so far the exercise's own way (more assistance never counts).
       if (!deload && top && before && better(kind, top, before)) prs.push({ name: lift.name, now: setText(kind, top, unit), before: setText(kind, before, unit) });
