@@ -77,7 +77,7 @@ export default function LoginPage() {
       </form>
       {message && (
         <p role={message.kind === 'error' ? 'alert' : 'status'}
-          className={`mt-4 rounded-xl border bg-fl-s1 p-3 text-sm leading-relaxed ${message.kind === 'error' ? 'border-fl-bad text-fl-bad' : 'border-fl-ok text-fl-ok'}`}>
+          className={`mt-4 rounded-xl border bg-fl-s1 p-3 text-sm leading-relaxed ${message.kind === 'error' ? 'border-fl-bad text-fl-bad' : 'border-fl-ok text-fl-ok-text'}`}>
           {message.kind === 'error' ? '⚠ ' : '✓ '}{message.text}
         </p>
       )}

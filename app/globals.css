@@ -5,13 +5,13 @@
 :root {
   --fl-bg: #101419; --fl-s1: #1C232C; --fl-s2: #252D38; --fl-line: #3B4757; --fl-field: #6F7C8E;
   --fl-tx: #F7F8FA; --fl-tx2: #A6B0BD; --fl-acc: #FF7043; --fl-on-acc: #101419;
-  --fl-ok: #39BBA5; --fl-on-ok: #101419; --fl-bad: #FF8A80; --fl-tint: #2a1f1b;
+  --fl-ok: #39BBA5; --fl-ok-text: #45C7B1; --fl-on-ok: #101419; --fl-bad: #FF8A80; --fl-tint: #2a1f1b;
   color-scheme: dark;
 }
 :root[data-theme="light"] {
   --fl-bg: #F6F5F1; --fl-s1: #FFFFFF; --fl-s2: #ECEAE3; --fl-line: #D5D3CB; --fl-field: #8A93A1;
   --fl-tx: #12161C; --fl-tx2: #4A5361; --fl-acc: #BF360C; --fl-on-acc: #FFFFFF;
-  --fl-ok: #167A57; --fl-on-ok: #FFFFFF; --fl-bad: #B3261E; --fl-tint: #FBEDE7;
+  --fl-ok: #167A57; --fl-ok-text: #0F6045; --fl-on-ok: #FFFFFF; --fl-bad: #B3261E; --fl-tint: #FBEDE7;
   color-scheme: light;
 }
 
@@ -26,6 +26,8 @@
   --color-fl-acc: var(--fl-acc);
   --color-fl-on-acc: var(--fl-on-acc);
   --color-fl-ok: var(--fl-ok);
+  /* Positive TEXT (UX-12): at least 4.5:1 on every surface and on the green tint over it, in both themes. */
+  --color-fl-ok-text: var(--fl-ok-text);
   --color-fl-on-ok: var(--fl-on-ok);
   --color-fl-bad: var(--fl-bad);
   --color-fl-tint: var(--fl-tint);

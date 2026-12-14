@@ -144,7 +144,7 @@ export default function NotificationSettings() {
         </div>
       )}
 
-      {note && <p role={note.ok ? 'status' : 'alert'} className={`mt-2 text-sm ${note.ok ? 'text-fl-ok' : 'text-fl-bad'}`}>{note.ok ? '' : '⚠ '}{note.text}</p>}
+      {note && <p role={note.ok ? 'status' : 'alert'} className={`mt-2 text-sm ${note.ok ? 'text-fl-ok-text' : 'text-fl-bad'}`}>{note.ok ? '' : '⚠ '}{note.text}</p>}
     </section>
   );
 }
