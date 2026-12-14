@@ -58,9 +58,18 @@ const QUESTION = {
   goal: ["What's your main fitness goal?", 'This sets your rep ranges. You can change it later.'],
   time: ['How much time can you spend per workout?', 'We will fit the plan to your time.'],
   comfort: ['What exercises would you feel most comfortable starting with?', 'This only picks your starting exercises. You can change it any time, and you can swap any exercise later.'],
-  focus: ['Focus areas', 'Pick up to two for a little extra work there, or keep it balanced.'],
-  areas: ['Any known injuries?', 'Tell us in your own words, for example "bad left knee" or "shoulder surgery last year". We\'ll start with gentler exercises for that area.'],
+  focus: ['Focus areas', 'Pick up to two for a little extra work there, or keep it balanced. Then tap Continue.'],
+  areas: ['Any known injuries?', 'Optional. Tell us in your own words, for example "bad left knee" or "shoulder surgery last year", and we\'ll start with gentler exercises for that area. Nothing to add? Tap "No injuries, skip".'],
 } as const;
+// UX-13: what to do on each kind of question, when an earlier answer is already filled in (changing training days).
+const KEEP: Record<(typeof STEPS)[number], string> = {
+  days: '', experience: 'Your earlier answer is selected. Tap it to keep it, or tap another. Either one moves you on.',
+  goal: 'Your earlier answer is selected. Tap it to keep it, or tap another. Either one moves you on.',
+  time: 'Your earlier answer is selected. Tap it to keep it, or tap another. Either one moves you on.',
+  comfort: 'Your earlier answer is selected. Tap it to keep it, or tap another. Either one moves you on.',
+  focus: 'Your earlier choices are selected. Tap to add or remove (up to two), then tap Continue.',
+  areas: 'Your earlier answer is filled in. Edit it and tap Continue, or tap "No injuries, skip" to remove it.',
+};
 
 /** Multi-select option: toggles, never advances by itself. */
 function Toggle({ title, sub, on, toggle }: { title: string; sub?: string; on: boolean; toggle: () => void }) {
@@ -193,9 +202,14 @@ function StartFlow({ change }: { change: boolean }) {
     router.push('/');
   }
 
+  // UX-13: the position is written out and exposed as a progress bar, not only drawn.
+  const n = Math.min(step + 1, STEPS.length);
   const bar = (
-    <div className="mb-6 flex gap-2" aria-label={`Step ${Math.min(step + 1, STEPS.length)} of ${STEPS.length}`}>
-      {STEPS.map((_, i) => <div key={i} className={`h-1.5 flex-1 rounded-full transition-colors ${i < step || done ? 'bg-fl-acc' : i === step ? 'bg-fl-acc/50' : 'bg-fl-s2'}`} />)}
+    <div className="mb-6">
+      <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-fl-tx2" aria-hidden="true">Step {n} of {STEPS.length}</p>
+      <div className="flex gap-2" role="progressbar" aria-label="Plan questions" aria-valuemin={1} aria-valuemax={STEPS.length} aria-valuenow={n} aria-valuetext={`Step ${n} of ${STEPS.length}`}>
+        {STEPS.map((_, i) => <div key={i} aria-hidden="true" className={`h-1.5 flex-1 rounded-full transition-colors ${i < step || done ? 'bg-fl-acc' : i === step ? 'bg-fl-acc/50' : 'bg-fl-s2'}`} />)}
+      </div>
     </div>
   );
 
@@ -208,7 +222,7 @@ function StartFlow({ change }: { change: boolean }) {
         <h1 className="mb-1 text-3xl font-bold leading-tight">{change && key === 'days' ? 'How many days per week can you train now?' : QUESTION[key][0]}</h1>
         <p className="mb-6 text-fl-tx2">{change && key === 'days' && current
           ? `Your current plan, ${current.name}, has ${current.workouts} ${current.workouts === 1 ? 'workout' : 'workouts'}. Pick what fits your week now. Everything you've logged stays.`
-          : change && step > 0 ? 'Your earlier answer is selected. Tap it to keep it, or pick another.' : QUESTION[key][1]}</p>
+          : change && step > 0 ? KEEP[key] : QUESTION[key][1]}</p>
         <div className="space-y-3">
           {key === 'days' && DAYS.map(c => <Card key={c.id} c={c} on={days === c.id} pick={v => answer(() => setDays(v))} />)}
           {key === 'experience' && EXP.map(c => <Card key={c.id} c={c} on={exp === c.id} pick={v => answer(() => setExp(v))} />)}
@@ -228,7 +242,7 @@ function StartFlow({ change }: { change: boolean }) {
           </>}
           {key === 'areas' && <>
             <label className="block">
-              <span className="sr-only">Known injuries</span>
+              <span className="sr-only">Known injuries (optional)</span>
               <textarea value={injury} onChange={e => setInjury(e.target.value.slice(0, 300))} rows={3} maxLength={300}
                 placeholder="For example: bad left knee" className="w-full rounded-2xl border border-fl-field bg-fl-s1 p-4 text-base text-fl-tx placeholder:text-fl-tx2" />
             </label>
@@ -239,7 +253,7 @@ function StartFlow({ change }: { change: boolean }) {
               <span className="font-semibold text-fl-tx">Rest comes first.</span> If an injury is recent, painful or still healing, give it time and check with a doctor or physical therapist before training it. Forgeload doesn&apos;t diagnose or treat injuries.
             </div>
             <div className="grid grid-cols-2 gap-2">
-              <button onClick={() => { setInjury(''); setStep(s => s + 1); }} className="h-14 rounded-xl border border-fl-field bg-fl-s1 text-lg font-semibold">None</button>
+              <button onClick={() => { setInjury(''); setStep(s => s + 1); }} className="min-h-14 rounded-xl border border-fl-field bg-fl-s1 px-2 text-lg font-semibold leading-tight">No injuries, skip</button>
               <button onClick={() => setStep(s => s + 1)} disabled={!injury.trim()} className="h-14 rounded-xl bg-fl-acc text-lg font-bold text-fl-on-acc disabled:opacity-50">Continue</button>
             </div>
           </>}
