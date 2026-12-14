@@ -1,6 +1,8 @@
 'use client';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
+import { useSearchParams } from 'next/navigation';
+import { Guidance } from '../components/HowTo';
 import { supabase } from '../lib/supabase';
 import { Icon } from '../components/ui';
 import ExerciseFilters, { clearFacetCache, useFacets } from '../components/ExerciseFilters';
@@ -14,9 +16,21 @@ type Tab = 'all' | 'favorites' | 'recent' | 'mine';
 type Form = { id?: string; name: string; muscle: string; equipment: string; tracking: string; load: string; aliases: string; notes: string };
 
 const PAGE = 30;
+// UX-14: every way of logging the rest of the app understands (Train, History, Progress, export). Anything else (for
+// example distance) is shown as it is and never silently turned into weight × reps.
 const TRACKING: Record<string, string> = {
   weight_reps: 'Weight × reps', bodyweight_reps: 'Bodyweight reps', added_weight_reps: 'Added weight × reps',
+  assisted_reps: 'Assisted reps (weight is the assistance)', duration: 'Timed hold (seconds)', weight_duration: 'Weighted hold (weight × seconds)',
 };
+const TRACKING_HELP: Record<string, string> = {
+  weight_reps: 'You log the weight lifted and reps. Progress means more weight or reps.',
+  bodyweight_reps: 'You log reps only. Progress means more reps.',
+  added_weight_reps: 'You log the weight added to your bodyweight (belt, vest) and reps.',
+  assisted_reps: 'You log the assistance (machine counterweight or band) and reps. Less assistance is progress.',
+  duration: 'You log seconds held, no weight. Longer holds are progress.',
+  weight_duration: 'You log the weight held and seconds, for loaded carries and holds.',
+};
+const usesWeight = (t: string) => t !== 'bodyweight_reps' && t !== 'duration';
 const LOAD: Record<string, string> = { total: 'Total weight', per_hand: 'Per hand (each dumbbell)', per_side: 'Per side' };
 const FALLBACK_MUSCLES = ['Chest', 'Back', 'Shoulders', 'Biceps', 'Triceps', 'Quads', 'Hamstrings', 'Glutes', 'Calves', 'Core', 'Forearms', 'Other'];
 const FALLBACK_EQUIP = ['Barbell', 'Dumbbell', 'Cable', 'Machine', 'Smith Machine', 'Kettlebell', 'Bodyweight', 'Band', 'Other'];
@@ -26,11 +40,28 @@ const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 const field = 'h-12 w-full min-w-0 rounded-xl border border-fl-field bg-fl-bg px-3 text-base text-fl-tx outline-none focus:border-fl-acc focus-visible:ring-2 focus-visible:ring-fl-acc/50';
 const card = 'rounded-2xl bg-fl-s1 border border-fl-line p-4';
 
+// UX-16: search, tab and filters survive leaving Library and coming back (this browser tab only), with a Clear action.
+const STATE_KEY = 'fl-library-view';
+type View = { tab: Tab; q: string; muscle: string; equip: string };
+const readView = (): View => { try { const v = JSON.parse(sessionStorage.getItem(STATE_KEY) ?? 'null'); if (v && typeof v.q === 'string') return { tab: (['all', 'favorites', 'recent', 'mine'] as Tab[]).includes(v.tab) ? v.tab : 'all', q: v.q, muscle: v.muscle ?? '', equip: v.equip ?? '' }; } catch { /* none */ } return { tab: 'all', q: '', muscle: '', equip: '' }; };
+
 export default function LibraryPage() {
-  const [tab, setTab] = useState<Tab>('all');
-  const [q, setQ] = useState('');
-  const [muscle, setMuscle] = useState('');
-  const [equip, setEquip] = useState('');
+  return <Suspense fallback={null}><Library /></Suspense>;
+}
+
+function Library() {
+  // UX-16: the back link goes where you came from; from the tab bar there is none (Library is a tab).
+  const from = useSearchParams()?.get('from');
+  const back = from === 'plan' ? { href: '/plan', label: 'Back to Plan' } : from === 'home' ? { href: '/', label: 'Back to Home' } : null;
+  const [initial] = useState(readView);
+  const [tab, setTab] = useState<Tab>(initial.tab);
+  const [q, setQ] = useState(initial.q);
+  const [muscle, setMuscle] = useState(initial.muscle);
+  const [equip, setEquip] = useState(initial.equip);
+  useEffect(() => { try { sessionStorage.setItem(STATE_KEY, JSON.stringify({ tab, q, muscle, equip })); } catch { /* optional */ } }, [tab, q, muscle, equip]);
+  // UX-09: results are shown only for the search they answer; while a newer one is pending, older results are hidden.
+  const viewKey = JSON.stringify([tab, q.trim(), muscle, equip]);
+  const [itemsFor, setItemsFor] = useState('');
   const [items, setItems] = useState<Ex[]>([]);
   const [hasMore, setHasMore] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -83,6 +114,7 @@ export default function LibraryPage() {
       }
       if (mine !== reqId.current) return;
       setItems(prev => (append ? [...prev, ...rows] : rows));
+      setItemsFor(JSON.stringify([tab, q.trim(), muscle, equip]));
       setHasMore(more);
     } catch {
       if (mine === reqId.current) setError('Could not load exercises. Check your connection and try again.');
@@ -109,7 +141,7 @@ export default function LibraryPage() {
       id: duplicate ? undefined : from.id,
       name: duplicate ? `${from.name} (copy)` : from.name,
       muscle: from.muscle_group ?? '', equipment: from.equipment ?? '',
-      tracking: from.tracking_type in TRACKING ? from.tracking_type : 'weight_reps',
+      tracking: from.tracking_type, // kept as it is, even a type this form can't offer (UX-14)
       load: from.load_convention in LOAD ? from.load_convention : 'total',
       aliases: (from.aliases ?? []).join(', '), notes: from.instructions ?? '',
     } : { ...EMPTY, name: q.trim() });
@@ -132,7 +164,7 @@ export default function LibraryPage() {
       if (!uid) throw new Error('You are signed out. Sign in again.');
       const row = {
         name, muscle_group: form.muscle, equipment: form.equipment,
-        tracking_type: form.tracking, load_convention: form.load,
+        tracking_type: form.tracking, load_convention: usesWeight(form.tracking) ? form.load : 'total',
         aliases: form.aliases.split(',').map(s => s.trim()).filter(Boolean),
         instructions: form.notes.trim() || null,
       };
@@ -198,19 +230,26 @@ export default function LibraryPage() {
               </select>
             </label>
             <label className="block text-xs text-fl-tx2">How you log it
-              <select className={`${field} mt-1`} value={form.tracking} onChange={e => setForm({ ...form, tracking: e.target.value })}>
+              <select className={`${field} mt-1`} value={form.tracking} onChange={e => setForm({ ...form, tracking: e.target.value })} aria-describedby="tracking-help">
                 {Object.entries(TRACKING).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+                {!(form.tracking in TRACKING) && <option value={form.tracking}>{form.tracking.replace(/_/g, ' ')} (kept as it is)</option>}
               </select>
             </label>
-            <label className="block text-xs text-fl-tx2">Weight means
-              <select className={`${field} mt-1`} value={form.load} onChange={e => setForm({ ...form, load: e.target.value })}>
-                {Object.entries(LOAD).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
-              </select>
-            </label>
+            <p id="tracking-help" className="-mt-1 text-xs text-fl-tx2">
+              {TRACKING_HELP[form.tracking] ?? 'This exercise uses a type this form can\'t set up. It is kept exactly as it is.'}{' '}
+              Workouts, History, Progress and exports all use this.
+            </p>
+            {usesWeight(form.tracking) && (
+              <label className="block text-xs text-fl-tx2">{form.tracking === 'assisted_reps' ? 'Assistance means' : 'Weight means'}
+                <select className={`${field} mt-1`} value={form.load} onChange={e => setForm({ ...form, load: e.target.value })}>
+                  {Object.entries(LOAD).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+                </select>
+              </label>
+            )}
             <label className="block text-xs text-fl-tx2">Other names to search by (optional, comma separated)
               <input className={`${field} mt-1`} value={form.aliases} onChange={e => setForm({ ...form, aliases: e.target.value })} />
             </label>
-            <label className="block text-xs text-fl-tx2">Notes (optional)
+            <label className="block text-xs text-fl-tx2">Your notes (optional, only you see them)
               <textarea className={`${field} mt-1 h-24 py-2`} value={form.notes} onChange={e => setForm({ ...form, notes: e.target.value })} />
             </label>
           </div>
@@ -222,20 +261,25 @@ export default function LibraryPage() {
         </section>
       )}
 
-      <input
-        aria-label="Search exercises" placeholder="Search exercises"
-        value={q} onChange={e => setQ(e.target.value)} className={`${field} mb-3`}
-      />
+      <div className="mb-3 flex gap-2">
+        <input
+          aria-label="Search exercises" placeholder="Search exercises"
+          value={q} onChange={e => setQ(e.target.value)} className={`${field} flex-1`}
+        />
+        {(q || muscle || equip || tab !== 'all') && (
+          <button onClick={() => { setQ(''); setMuscle(''); setEquip(''); setTab('all'); }} className="h-12 shrink-0 rounded-xl bg-fl-s2 px-4 text-sm font-semibold">Clear</button>
+        )}
+      </div>
       <div className="mb-3 flex gap-2 overflow-x-auto [scrollbar-width:none]">
         {tabBtn('all', 'All')}{tabBtn('favorites', 'Favorites')}{tabBtn('recent', 'Recent')}{tabBtn('mine', 'Mine')}
       </div>
       <ExerciseFilters muscle={muscle} equip={equip} onMuscle={setMuscle} onEquip={setEquip} />
 
-      {note && <p role="status" className="mb-3 text-sm text-fl-ok">{note}</p>}
+      {note && <p role="status" className="mb-3 text-sm text-fl-ok-text">{note}</p>}
       {error && <p role="alert" className="mb-3 rounded-xl bg-fl-s2 p-3 text-sm text-fl-bad">{error}</p>}
 
-      <ul className="space-y-2">
-        {items.map(ex => {
+      <ul className="space-y-2" aria-busy={itemsFor !== viewKey}>
+        {(itemsFor === viewKey ? items : []).map(ex => {
           const open = openId === ex.id;
           return (
             <li key={ex.id} className={`${card} ${ex.archived_at ? 'opacity-50' : ''}`}>
@@ -249,9 +293,13 @@ export default function LibraryPage() {
               </div>
               {open && (
                 <div className="mt-3 space-y-2 border-t border-fl-line pt-3 text-sm">
-                  <div className="text-fl-tx2">Logged as: {TRACKING[ex.tracking_type] ?? ex.tracking_type}</div>
-                  <div className="text-fl-tx2">Weight means: {LOAD[ex.load_convention] ?? ex.load_convention}</div>
-                  {ex.instructions ? <p className="whitespace-pre-wrap text-fl-tx2">{ex.instructions}</p> : <p className="text-fl-tx2">No technique notes yet.</p>}
+                  <div className="text-fl-tx2">Logged as: {TRACKING[ex.tracking_type] ?? ex.tracking_type.replace(/_/g, ' ')}</div>
+                  {usesWeight(ex.tracking_type) && <div className="text-fl-tx2">{ex.tracking_type === 'assisted_reps' ? 'Assistance' : 'Weight'} means: {LOAD[ex.load_convention] ?? ex.load_convention}</div>}
+                  {/* UX-05: the same guidance as Train and Plan. A custom exercise's notes are the owner's own, shown apart. */}
+                  <Guidance name={ex.name} info={{ instructions: ex.is_custom ? null : ex.instructions ?? null, muscle: ex.muscle_group, equipment: ex.equipment }} />
+                  {ex.is_custom && ex.instructions && (
+                    <div><h4 className="font-semibold">Your notes</h4><p className="whitespace-pre-wrap text-fl-tx2">{ex.instructions}</p></div>
+                  )}
                   {ex.is_custom && (
                     <div className="flex flex-wrap gap-3 pt-1">
                       {ex.archived_at
@@ -271,8 +319,8 @@ export default function LibraryPage() {
         })}
       </ul>
 
-      {loading && <p className="mt-4 text-center text-fl-tx2">Loading...</p>}
-      {!loading && !error && items.length === 0 && (
+      {(loading || itemsFor !== viewKey) && <p role="status" className="mt-4 text-center text-fl-tx2">{q.trim() ? 'Searching…' : 'Loading…'}</p>}
+      {!loading && itemsFor === viewKey && !error && items.length === 0 && (
         <div className={`${card} text-center`}>
           <p className="mb-3 text-fl-tx2">
             {tab === 'favorites' ? 'No favorites yet. Tap the star on any exercise.' : tab === 'recent' ? 'Nothing used yet. Exercises you add to a plan or log show up here.'
@@ -282,7 +330,7 @@ export default function LibraryPage() {
         </div>
       )}
       {hasMore && !loading && <button onClick={() => load(true, items.length)} className="mt-4 h-12 w-full rounded-xl bg-fl-s2 text-fl-tx2">Load more</button>}
-      <p className="mt-6 text-center text-xs text-fl-tx2">Exercise information is general and not medical advice. <Link href="/plan" className="underline">Back to Plan</Link></p>
+      <p className="mt-6 text-center text-xs text-fl-tx2">Exercise information is general and not medical advice.{back && <> <Link href={back.href} className="underline">{back.label}</Link></>}</p>
     </main>
   );
 }
