@@ -87,6 +87,19 @@ function seedUxRemoved(mix) {
     db.exercise_sets.push({ id: 'rm-2', exercise_log_id: C, set_number: 1, reps: 10, weight: 60, rir: null, set_type: 'working', skipped: false, completed: true, user_id: 'u1' });
   }
 }
+// Records after a type lookup recovers: seed "ux" plus an assisted pull-up block (pe3, 1 x 6-10) whose earlier workouts
+// were 20 lb assistance x 8 (Dec 1) and 60 lb assistance x 8 (Dec 5). The real best is 20 (less assistance is better).
+function seedUxPullup() {
+  seedUx();
+  db.exercises.push({ id: 'ex-apu', name: 'Assisted Pull-up', user_id: null, tracking_type: 'assisted_reps', equipment: 'Machine', mechanic: 'compound', load_convention: 'assistance', instructions: null, muscle_group: 'Back', is_custom: false });
+  db.plan_exercises.push({ id: 'pe3', workout_day_id: 'd1', exercise_name: 'Assisted Pull-up', exercise_id: 'ex-apu', target_sets: 1, rep_min: 6, rep_max: 10, sort_order: 2, user_id: 'u1' });
+  [['sess-apu1', '2026-12-01', 20], ['sess-apu2', '2026-12-05', 60]].forEach(([id, d, w], i) => {
+    db.workout_sessions.push({ id, workout_day_id: 'd1', session_date: d, started_at: `${d}T17:00:00Z`, completed_at: `${d}T17:40:00Z`, is_deload: false, day_name: 'QA – two prescriptions', user_id: 'u1', created_at: `${d}T17:00:00Z` });
+    const L = `bbbbbbbb-0000-4000-8000-00000000010${i}`;
+    db.exercise_logs.push({ id: L, workout_session_id: id, exercise_name: 'Assisted Pull-up', exercise_id: 'ex-apu', plan_exercise_id: 'pe3', sort_order: 2, target_sets: 1, target_rep_min: 6, target_rep_max: 10, effort: null, user_id: 'u1' });
+    db.exercise_sets.push({ id: `apu-${i}`, exercise_log_id: L, set_number: 1, reps: 8, weight: w, rir: null, set_type: 'working', skipped: false, completed: true, user_id: 'u1' });
+  });
+}
 seed(process.env.SEED || 'fl01');
 // Phase 4: a long history. u1 has 501 finished workouts with 1,001 Bench Press logs (stored oldest first, so any
 // "first N rows" read sees only old ones); the newest is 205 x 10,10,10. Plus an assisted pull-up that needed MORE
@@ -234,7 +247,7 @@ http.createServer((req, res) => {
     if (u.pathname === '/__reqs') { if (req.method === 'DELETE') { reqLog.length = 0; return send(200, []); } return send(200, reqLog); }
     if (u.pathname === '/__fail') { failWrites = u.searchParams.get('on') === '1'; return send(200, { failWrites }); }
     if (failWrites && u.pathname.startsWith('/rest/v1/') && ['POST', 'PATCH', 'DELETE'].includes(req.method) && !u.pathname.includes('/rpc/')) return send(503, { message: 'Service Unavailable' });
-    if (u.pathname === '/__reset') { const sd = u.searchParams.get('seed') || 'fl01'; if (sd === 'two') seedTwo(); else if (sd === 'ux') seedUx(); else if (sd === 'uxlegacy') seedUxLegacy(); else if (sd === 'uxremoved') seedUxRemoved(false); else if (sd === 'uxremovedmix') seedUxRemoved(true); else if (sd === 'long') seedLong(); else seed(sd); reqLog.length = 0; pushCalls.length = 0; delays = []; fails = []; rpcCalls.length = 0; return send(200, { ok: true }); }
+    if (u.pathname === '/__reset') { const sd = u.searchParams.get('seed') || 'fl01'; if (sd === 'two') seedTwo(); else if (sd === 'ux') seedUx(); else if (sd === 'uxlegacy') seedUxLegacy(); else if (sd === 'uxremoved') seedUxRemoved(false); else if (sd === 'uxremovedmix') seedUxRemoved(true); else if (sd === 'uxpullup') seedUxPullup(); else if (sd === 'long') seedLong(); else seed(sd); reqLog.length = 0; pushCalls.length = 0; delays = []; fails = []; rpcCalls.length = 0; return send(200, { ok: true }); }
     UID = uidFrom(req.headers.authorization) || 'anon';
     if (u.pathname === '/__push') return send(200, pushCalls);
     if (u.pathname.startsWith('/auth/v1/token')) {

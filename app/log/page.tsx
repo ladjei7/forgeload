@@ -189,6 +189,9 @@ export default function LogPage() {
   // read (lookup failed, or the row isn't readable). Unknown types are never guessed into the summary's total.
   const typeKnown = useRef<Record<string, string>>({});
   const typeUnknown = useRef<Set<string>>(new Set());
+  // The earlier sets the best-so-far was built from (null if they couldn't be read). If a type was unknown when the
+  // best was judged and is recovered at Finish, the best is judged again from these, the exercise's own way.
+  const bestRows = useRef<Parameters<typeof bestSoFar>[1] | null>(null);
   const loadDayContext = useCallback(async (day: string, activeSession: Session | null) => {
     const seq = ++daySeq.current;
     const { data: exData } = await supabase
@@ -241,6 +244,7 @@ export default function LogPage() {
       // The record to beat: measured the exercise's own way (less assistance, longer holds...). Unknown if unread.
       bests = bestRead.failed ? {} : bestSoFar(list, bestRead.rows, b => measureOf(b.exercise_id ? trackingById[b.exercise_id] : null,
         bestRead.rows.filter(r => sameExercise(b, r)).flatMap(r => r.exercise_sets ?? [])));
+      bestRows.current = bestRead.failed ? null : bestRead.rows;
       setHistory(failed ? {} : live.sessions);
     } else setHistory({});
     setHistFailed(failed);
@@ -881,6 +885,7 @@ export default function LogPage() {
     }
     // The workout is finished and every set is saved. If some exercise types couldn't be read when the workout loaded,
     // try once more (briefly) so the summary can be exact; if that fails too, the total is shown as unavailable (#8).
+    const unknownAtLoad = new Set(typeUnknown.current); // types the best-so-far was judged without
     if (typeUnknown.current.size) {
       const ids = [...typeUnknown.current];
       const res = await Promise.race([
@@ -938,12 +943,19 @@ export default function LogPage() {
     for (const [key, lift] of lifts) {
       if (unknownLifts.has(key)) continue; // no record judged for a lift whose type is unknown: it could be wrong
       const ex = exercises.find(e => identityOf(e) === key);
-      const before = bestSet[key];
+      let before: Best | undefined = bestSet[key];
       // A lift with sets in a block is measured as before; a lift with only older sets (or both) also uses those sets'
       // tracking and weights, so a lift seen only under "Also saved" is never misread as bodyweight.
       const kind = ex && !orphanWeights[key] ? kindOf(ex, rows[ex.id] ?? [])
         : measureOf(trackingOf(ex?.exercise_id) ?? orphanTracking[key] ?? null,
           [...(ex ? (rows[ex.id] ?? []).filter(r => r.done).map(r => ({ weight: parseFloat(r.weight) || 0 })) : []), ...(orphanWeights[key] ?? [])]);
+      // The type was unknown when the best so far was judged (guessed from weights) and is known now: judge it again,
+      // from the same earlier sets, the exercise's own way. If those sets weren't read, the best can't be verified:
+      // no record (a guessed best could make 40 lb assistance "beat" 60 lb).
+      if (unknownAtLoad.has(key)) {
+        before = bestRows.current ? bestSoFar([ex ?? { id: key, exercise_id: key, exercise_name: lift.name }], bestRows.current, () => kind)[key] : undefined;
+        if (!bestRows.current) continue;
+      }
       const top = bestOf(kind, lift.sets);
       // A record only when this workout beat the best so far the exercise's own way (more assistance never counts).
       if (!deload && top && before && better(kind, top, before)) prs.push({ name: lift.name, now: setText(kind, top, unit), before: setText(kind, before, unit) });

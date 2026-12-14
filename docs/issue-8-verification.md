@@ -30,3 +30,23 @@ noticed: the summary guessed from the weights, so a 40 lb assistance × 8 assist
 
 Gate: 3 new checks in `tests/e2e/r01-finish.cjs` (scenario `typefail`), all failing on `0ba40f7`. All earlier R-01 and
 volume checks still pass. `pgmock` gains `/__unfail` to end injected failures partway through a test.
+
+## Follow-up: false record when the type recovers at Finish (14 Dec)
+
+Independent testing found that when the lookup fails at load and recovers at Finish, the record check compared
+today's set with a best judged without the type. Earlier assisted pull-ups 20 lb and 60 lb assistance × 8, read as
+weight × reps, made 60 the "best". Judged correctly at Finish, today's 40 lb assistance (less is better) "beat" it.
+
+Change: the earlier sets the best was built from are kept. When a lift's type was unknown at load and is recovered at
+Finish, its best is judged again from those sets, the exercise's own way. If those sets couldn't be read, no record is
+judged, since the best can't be verified. Lifts whose type stays unknown were already skipped.
+
+| Earlier 20 and 60 lb assist × 8 (seed `uxpullup`) | `ec0134e` | this branch |
+|---|---|---|
+| Lookup recovers at Finish, today 40 lb assist × 8 | **record, "best was 60 lb assist × 8"** | no record |
+| Lookup recovers at Finish, today 10 lb assist × 8 | record, "best was **60**" | record, "best was **20** lb assist × 8" |
+| Lookup works, today 40 / 10 | no record / record vs 20 | same |
+
+All cases: 0 lb lifted, the set stored, and in History after reload. Gate: 3 new checks (scenario `typepr`); the first
+two fail on `ec0134e`. The no-earlier-sets branch (best can't be verified) is covered by the code path, not by its own
+browser fixture.
