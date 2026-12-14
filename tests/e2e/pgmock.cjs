@@ -229,6 +229,7 @@ http.createServer((req, res) => {
     if (u.pathname === '/__dump') return send(200, db);
     if (u.pathname === '/__delay') { delays.push({ table: u.searchParams.get('table'), method: u.searchParams.get('method'), ms: +(u.searchParams.get('ms') || 1500), times: +(u.searchParams.get('times') || 1), skip: +(u.searchParams.get('skip') || 0) }); return send(200, delays); }
     if (u.pathname === '/__failnext') { fails.push({ table: u.searchParams.get('table'), method: u.searchParams.get('method'), times: +(u.searchParams.get('times') || 1), skip: +(u.searchParams.get('skip') || 0), after: u.searchParams.get('after') === '1', status: +(u.searchParams.get('status') || 0) }); return send(200, fails); }
+    if (u.pathname === '/__unfail') { fails = []; return send(200, fails); } // clear pending __failnext rules
     if (u.pathname === '/__rpc') return send(200, rpcCalls);
     if (u.pathname === '/__reqs') { if (req.method === 'DELETE') { reqLog.length = 0; return send(200, []); } return send(200, reqLog); }
     if (u.pathname === '/__fail') { failWrites = u.searchParams.get('on') === '1'; return send(200, { failWrites }); }

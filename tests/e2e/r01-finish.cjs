@@ -59,7 +59,7 @@ const finishBtn = p => p.getByRole('button', { name: /^(Finish|Saving…|Finishi
 async function summary(p) {
   const t = await p.locator('main').innerText().catch(() => '');
   if (!/Workout done/.test(t)) return null;
-  return { exercises: +(t.match(/EXERCISES\s*\n\s*(\d+)/i)?.[1] ?? NaN), sets: +(t.match(/SETS\s*\n\s*(\d+)/i)?.[1] ?? NaN), totalLifted: t.match(/Total lifted: ([\d,]+) lb/)?.[1] ?? null, records: (t.match(/New best|Personal best|record/gi) ?? []).length };
+  return { exercises: +(t.match(/EXERCISES\s*\n\s*(\d+)/i)?.[1] ?? NaN), sets: +(t.match(/SETS\s*\n\s*(\d+)/i)?.[1] ?? NaN), totalLifted: t.match(/Total lifted: ([\d,]+) lb/)?.[1] ?? null, totalUnavailable: /Total lifted unavailable/.test(t), mentions320: /\b320\b/.test(t), records: (t.match(/New best|Personal best|record/gi) ?? []).length };
 }
 /** After Done, History (reloaded) for this workout: the sets it lists. The seeded earlier workout is Dec 8. */
 async function history(p) {
@@ -322,6 +322,26 @@ const shot = (p, n) => p.screenshot({ path: `/tmp/r01/${label}-${n}.png` }).catc
       await shot(p, 'emptyblock-history');
       note('Undo the only set in a block', { prompts: dialogs, summary: sum, emptyLogsStored, historyCard: card && { entries: card.entries, noSetsLogged: card.text.includes('No sets logged'), arrows: card.arrows, sets: card.text.match(/· (\d+) sets?/)?.[1] ?? null }, errors: errs });
       await ctx.close();
+    }
+    // 13. (#8) The exercise-type lookup fails: the workout still finishes, every set is kept, and the summary says
+    // "Total lifted unavailable" instead of guessing (40 lb assistance x 8 must never read as 320 lb lifted).
+    if (want('typefail')) {
+      for (const [seedName, recover] of [['uxremoved', false], ['uxremovedmix', false], ['uxremoved', true], ['uxremovedmix', true]]) {
+        await hook('__reset', { seed: seedName });
+        await hook('__failnext', { table: 'exercises', method: 'GET', times: 50, status: 500 });
+        const { ctx, p, errs, dialogs } = await open(b, { resume: true });
+        if (recover) await hook('__unfail'); // the read works again by the time Finish retries it
+        await finishBtn(p).click(); await sleep(5000);
+        const sum = await summary(p); await shot(p, `typefail-${seedName}-${recover ? 'recovered' : 'failed'}`);
+        const st = await stored();
+        await hook('__unfail');
+        if (await p.getByRole('button', { name: 'Done' }).count()) await p.getByRole('button', { name: 'Done' }).click();
+        await p.goto(APP + '/history'); await sleep(2500); await p.reload(); await sleep(3000);
+        const t = (await p.locator('main').evaluate(m => m.textContent)).replace(/\s+/g, ' ');
+        note(`Type lookup ${recover ? 'fails at load, works at Finish' : 'fails'}: ${seedName === 'uxremoved' ? 'assisted pull-up' : 'assisted pull-up and weighted cable row'}`, { prompts: dialogs, summary: sum, stored: st,
+          history: { assist: /40 lb assist(?:ance)? × 8/.test(t), row: (t.match(/60 lb × 10(?!\d)/g) ?? []).length }, errors: errs });
+        await ctx.close();
+      }
     }
     // 5. Ordinary Finish: all sets logged and saved, one tap, no prompt.
     if (want('plain')) {
