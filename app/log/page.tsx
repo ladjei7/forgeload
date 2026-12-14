@@ -50,7 +50,7 @@ const EFFORTS: { id: Effort; title: string; sub: string }[] = [
 type Session = { id: string; workout_day_id: string; started_at: string; is_deload?: boolean | null };
 type Prev = { sets: PrevSet[] };
 /** Sets saved in this workout that can't be placed in a block (see lib/occurrence.ts assignLogs). Shown, never hidden. */
-type Orphan = { logId: string; reason: Unassigned['reason']; name: string; exerciseId: string | null; rx: string; sets: { id: string; weight: number; reps: number; rir: number | null }[] };
+type Orphan = { logId: string; reason: Unassigned['reason']; name: string; exerciseId: string | null; tracking: string | null; rx: string; sets: { id: string; weight: number; reps: number; rir: number | null }[] };
 type Summary = {
   dayName: string; minutes: number; exercises: number; sets: number; volume: number;
   prs: { name: string; now: string; before: string }[];
@@ -257,6 +257,15 @@ export default function LogPage() {
         .from('exercise_logs').select(`id, exercise_name, exercise_id,${cols ? ' plan_exercise_id,' : ''} target_sets, target_rep_min, target_rep_max, effort, exercise_sets(id, set_number, reps, weight, rir, set_type)`)
         .eq('workout_session_id', activeSession.id));
       serverLogs = (logs ?? []) as SavedLogRow[];
+      // How the saved logs' exercises are measured, including exercises no longer in this plan (removed or swapped):
+      // without it an assisted set's assistance would read as weight lifted. If this read fails, the sets' own values
+      // decide, as before.
+      const extraIds = [...new Set(serverLogs.map(l => l.exercise_id).filter((id): id is string => !!id && !(id in trackingById)))];
+      if (extraIds.length) {
+        const { data: tdata } = await supabase.from('exercises').select('id, tracking_type').in('id', extraIds);
+        if (seq !== daySeq.current) return;
+        for (const r of (tdata ?? []) as { id: string; tracking_type: string }[]) trackingById[r.id] = r.tracking_type;
+      }
       await ensureInit();
       if (seq !== daySeq.current) return;
       ov = overlay(getState().ops, activeSession.id);
@@ -306,7 +315,7 @@ export default function LogPage() {
     // Saved sets that can't be placed in a block are still shown (and counted), never dropped.
     setOrphans(unassigned.map(u => {
       const l = serverLogs.find(x => x.id === u.logId);
-      return l ? { logId: l.id, reason: u.reason, name: l.exercise_name, exerciseId: l.exercise_id ?? null, rx: prescriptionText(l.target_sets, l.target_rep_min, l.target_rep_max),
+      return l ? { logId: l.id, reason: u.reason, name: l.exercise_name, exerciseId: l.exercise_id ?? null, tracking: (l.exercise_id && trackingById[l.exercise_id]) || null, rx: prescriptionText(l.target_sets, l.target_rep_min, l.target_rep_max),
         sets: [...(l.exercise_sets ?? [])].filter(x => !ov?.deleted.has(x.id)).sort((a, b) => a.set_number - b.set_number || a.id.localeCompare(b.id)).map(x => ({ id: x.id, weight: show(x.weight, getUnit()), reps: x.reps, rir: x.rir })) } : null;
     }).filter((x): x is Orphan => !!x && x.sets.length > 0));
     setEfforts(eff);
@@ -883,10 +892,11 @@ export default function LogPage() {
       const rs = rows[ex.id] ?? [], weighted = kindOf(ex, rs) === 'load';
       for (const r of rs.filter(r => r.done)) add(identityOf(ex), ex.exercise_name, parseFloat(r.weight) || 0, parseInt(r.reps, 10) || 0, r.setId, r.kind, weighted);
     }
-    // Sets under "Also saved in this workout" (legacy sets with no block): same rule, judged by that exercise's own
-    // tracking when it is known, otherwise by its sets. Weights are already in the display unit, like the rows.
+    // Sets under "Also saved in this workout" (legacy sets, or sets for exercises no longer in the plan): same rule,
+    // judged by that exercise's own tracking (loaded with the workout), otherwise by its sets. Weights are already in
+    // the display unit, like the rows.
     for (const o of orphans) {
-      const weighted = measureOf(o.exerciseId ? meta[o.exerciseId]?.tracking : null, o.sets) === 'load';
+      const weighted = measureOf(o.tracking ?? (o.exerciseId ? meta[o.exerciseId]?.tracking : null), o.sets) === 'load';
       for (const x of o.sets) add(identityOf({ exercise_id: null, exercise_name: o.name }), o.name, x.weight, x.reps, x.id, null, weighted);
     }
     const exCount = lifts.size;

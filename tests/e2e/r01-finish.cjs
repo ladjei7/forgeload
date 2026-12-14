@@ -272,6 +272,24 @@ const shot = (p, n) => p.screenshot({ path: `/tmp/r01/${label}-${n}.png` }).catc
         await ctx.close();
       }
     }
+    // 10. Sets for exercises no longer in the plan: each counts by its own tracking (assistance is not weight lifted).
+    if (want('removed')) {
+      for (const seedName of ['uxremoved', 'uxremovedmix']) {
+        await hook('__reset', { seed: seedName });
+        const { ctx, p, errs, dialogs } = await open(b, { resume: true });
+        const shownText = await p.locator('main').innerText();
+        await finishBtn(p).click(); await sleep(3500);
+        const sum = await summary(p); await shot(p, `${seedName}-summary`);
+        const st = await stored();
+        if (await p.getByRole('button', { name: 'Done' }).count()) await p.getByRole('button', { name: 'Done' }).click();
+        await p.goto(APP + '/history'); await sleep(2500); await p.reload(); await sleep(3000);
+        const t = (await p.locator('main').evaluate(m => m.textContent)).replace(/\s+/g, ' ');
+        await shot(p, `${seedName}-history`);
+        note(`Removed from plan: ${seedName === 'uxremoved' ? 'assisted pull-up' : 'assisted pull-up and weighted cable row'}`, { alsoSaved: shownText.includes('Also saved in this workout'), prompts: dialogs, summary: sum, stored: st,
+          history: { assist: /40 lb assist(?:ance)? × 8/.test(t), row: (t.match(/60 lb × 10(?!\d)/g) ?? []).length, pullUpListed: /Assisted Pull-up/.test(t) }, errors: errs });
+        await ctx.close();
+      }
+    }
     // 5. Ordinary Finish: all sets logged and saved, one tap, no prompt.
     if (want('plain')) {
       await hook('__reset', { seed: 'ux' });

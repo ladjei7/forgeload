@@ -30,6 +30,29 @@ Not changed: legacy sets are still grouped by name for the Exercises count and r
 Gate: 2 new checks in `tests/e2e/r01-finish.cjs`, both failing on `9465b5e`. Existing summary checks (1,050, 1,410,
 1,590, 600 lb) unchanged.
 
+## Follow-up: exercises no longer in the plan (13 Dec)
+
+Independent testing confirmed 1,540 lb and found that a resumed workout with a saved **assisted pull-up, 40 lb
+assistance × 8**, whose exercise is no longer in the current plan, finished with **320 lb** lifted (History correctly
+showed "40 lb assist × 8"). Cause: tracking types were loaded only for exercises in the current plan, so that set was
+judged by its weight alone, and assistance read as load.
+
+Change: when a workout is loaded, tracking types are also read for every exercise id on its saved logs that is not in
+the plan, and sets under "Also saved in this workout" use them. If that read fails, the sets' own values decide, as
+before.
+
+| Resumed workout, exercise removed from the plan | `d64be39` | this branch |
+|---|---|---|
+| Assisted pull-up 40 lb assistance × 8 | 1 set, **320 lb** | 1 set, **0 lb** |
+| Same, plus a removed weighted cable row 60 × 10 | 2 sets, **920 lb** | 2 sets, **600 lb** |
+| History after reload | 40 lb assist × 8; 60 lb × 10 | same |
+
+Gate: 2 new checks (seeds `uxremoved`, `uxremovedmix`), both failing on `d64be39`. The legacy 1,540 lb checks (ordinary
+Finish; undo during "Saving…") still pass.
+
+Tracked separately: #6 (a lift with both legacy and newer sets can count twice under Exercises) and #7 (an empty
+exercise block remains in History after undoing the only set in a block).
+
 ## Hosted check
 
 `tests/smoke/hosted.cjs` now also opens `/library` in the signed-in pass (all five tabs plus Settings), matching the
