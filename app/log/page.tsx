@@ -52,7 +52,8 @@ type Prev = { sets: PrevSet[] };
 /** Sets saved in this workout that can't be placed in a block (see lib/occurrence.ts assignLogs). Shown, never hidden. */
 type Orphan = { logId: string; reason: Unassigned['reason']; name: string; exerciseId: string | null; tracking: string | null; rx: string; sets: { id: string; weight: number; reps: number; rir: number | null }[] };
 type Summary = {
-  dayName: string; minutes: number; exercises: number; sets: number; volume: number;
+  /** volume: null when a weighted set's exercise type couldn't be read, so any total could be wrong (#8). */
+  dayName: string; minutes: number; exercises: number; sets: number; volume: number | null;
   prs: { name: string; now: string; before: string }[];
   firstTime: boolean;
 };
@@ -184,6 +185,13 @@ export default function LogPage() {
   // Plan/workout reads can come back out of order when the person switches quickly. Only the latest is applied, so the
   // workout on screen (and the one Start begins) is always the one picked last.
   const planSeq = useRef(0); const daySeq = useRef(0);
+  // #8: how each exercise on this workout is measured, as read from the library, and which exercises' types could not be
+  // read (lookup failed, or the row isn't readable). Unknown types are never guessed into the summary's total.
+  const typeKnown = useRef<Record<string, string>>({});
+  const typeUnknown = useRef<Set<string>>(new Set());
+  // The earlier sets the best-so-far was built from (null if they couldn't be read). If a type was unknown when the
+  // best was judged and is recovered at Finish, the best is judged again from these, the exercise's own way.
+  const bestRows = useRef<Parameters<typeof bestSoFar>[1] | null>(null);
   const loadDayContext = useCallback(async (day: string, activeSession: Session | null) => {
     const seq = ++daySeq.current;
     const { data: exData } = await supabase
@@ -196,6 +204,7 @@ export default function LogPage() {
 
     // How each exercise is logged (bodyweight, per-hand weights). Missing info = normal weight x reps.
     let trackingById: Record<string, string> = {};
+    typeKnown.current = {}; typeUnknown.current = new Set();
     const metaIds = list.map(e => e.exercise_id).filter(Boolean) as string[];
     if (metaIds.length) {
       const { data: mdata } = await supabase.from('exercises').select('id, tracking_type, load_convention, instructions, muscle_group, equipment, mechanic, is_unilateral').in('id', metaIds);
@@ -205,6 +214,8 @@ export default function LogPage() {
         m[r.id] = { tracking: r.tracking_type, load: r.load_convention, equipment: r.equipment, mechanic: r.mechanic, unilateral: !!r.is_unilateral, howto: { instructions: r.instructions, muscle: r.muscle_group, equipment: r.equipment } };
       setMeta(m);
       trackingById = Object.fromEntries(Object.entries(m).map(([k, v]) => [k, v.tracking]));
+      typeKnown.current = { ...trackingById };
+      for (const id of metaIds) if (!(id in m)) typeUnknown.current.add(id);
     } else setMeta({});
 
     // This person's own step and rest per exercise. Optional: if the table isn't there yet, defaults apply.
@@ -233,6 +244,7 @@ export default function LogPage() {
       // The record to beat: measured the exercise's own way (less assistance, longer holds...). Unknown if unread.
       bests = bestRead.failed ? {} : bestSoFar(list, bestRead.rows, b => measureOf(b.exercise_id ? trackingById[b.exercise_id] : null,
         bestRead.rows.filter(r => sameExercise(b, r)).flatMap(r => r.exercise_sets ?? [])));
+      bestRows.current = bestRead.failed ? null : bestRead.rows;
       setHistory(failed ? {} : live.sessions);
     } else setHistory({});
     setHistFailed(failed);
@@ -264,7 +276,8 @@ export default function LogPage() {
       if (extraIds.length) {
         const { data: tdata } = await supabase.from('exercises').select('id, tracking_type').in('id', extraIds);
         if (seq !== daySeq.current) return;
-        for (const r of (tdata ?? []) as { id: string; tracking_type: string }[]) trackingById[r.id] = r.tracking_type;
+        for (const r of (tdata ?? []) as { id: string; tracking_type: string }[]) { trackingById[r.id] = r.tracking_type; typeKnown.current[r.id] = r.tracking_type; }
+        for (const id of extraIds) if (!(id in trackingById)) typeUnknown.current.add(id);
       }
       await ensureInit();
       if (seq !== daySeq.current) return;
@@ -870,9 +883,23 @@ export default function LogPage() {
       reopen('Could not finish the workout. Your sets are saved. Check your connection and try again.');
       return;
     }
+    // The workout is finished and every set is saved. If some exercise types couldn't be read when the workout loaded,
+    // try once more (briefly) so the summary can be exact; if that fails too, the total is shown as unavailable (#8).
+    const unknownAtLoad = new Set(typeUnknown.current); // types the best-so-far was judged without
+    if (typeUnknown.current.size) {
+      const ids = [...typeUnknown.current];
+      const res = await Promise.race([
+        supabase.from('exercises').select('id, tracking_type').in('id', ids).then(r => (r.error ? null : r.data as { id: string; tracking_type: string }[] | null), () => null),
+        new Promise<null>(res => setTimeout(() => res(null), 4000)),
+      ]);
+      for (const r of res ?? []) { typeKnown.current[r.id] = r.tracking_type; typeUnknown.current.delete(r.id); }
+    }
+    const trackingOf = (id: string | null | undefined) => (id ? typeKnown.current[id] ?? meta[id]?.tracking ?? null : null);
+    const unknownType = (id: string | null | undefined) => !!id && typeUnknown.current.has(id);
     // Summary. Volume is plain weight x reps; it is not a measure of strength or muscle gain.
-    let sets = 0, volume = 0;
-    const kindOf = (ex: PlanEx, rs: SetRow[]) => measureOf(ex.exercise_id ? meta[ex.exercise_id]?.tracking : null, rs.filter(r => r.done).map(r => ({ weight: parseFloat(r.weight) || 0 })));
+    let sets = 0, volume = 0, volumeUnknown = false;
+    const unknownLifts = new Set<string>();
+    const kindOf = (ex: PlanEx, rs: SetRow[]) => measureOf(trackingOf(ex.exercise_id), rs.filter(r => r.done).map(r => ({ weight: parseFloat(r.weight) || 0 })));
     const prs: Summary['prs'] = [];
     // Every saved set counts exactly once (by set id): sets in blocks, plus any shown under "Also saved in this workout".
     // A lift done in two blocks is ONE exercise with one best set to compare (FL-01).
@@ -880,17 +907,19 @@ export default function LogPage() {
     const lifts = new Map<string, { name: string; sets: { weight: number; reps: number }[] }>();
     // Total lifted counts in the same pass, so a set is added at most once wherever it is shown. `weighted`: the set's
     // exercise is measured as weight x reps (external load), the only kind where that product means weight moved.
-    const add = (key: string, name: string, w: number, n: number, setId?: string, setType?: string | null, weighted = false) => {
+    // `unknown`: the set's exercise type couldn't be read, so whether w x n is weight moved is not known (#8).
+    const add = (key: string, name: string, w: number, n: number, setId?: string, setType?: string | null, weighted = false, unknown = false) => {
       if (setId) { if (counted.has(setId)) return; counted.add(setId); }
       sets++;
-      if (weighted) volume += w * n;
+      if (unknown) { unknownLifts.add(key); if (w > 0) volumeUnknown = true; }
+      else if (weighted) volume += w * n;
       const lift = lifts.get(key) ?? { name, sets: [] }; lifts.set(key, lift);
       if (countsForRecords({ reps: n, set_type: setType })) lift.sets.push({ weight: toLb(w, unit), reps: n }); // stored pounds, like the best so far
     };
     // Weight moved: only where weight x reps means something (external loads); not assistance, holds or added load.
     for (const ex of exercises) {
       const rs = rows[ex.id] ?? [], weighted = kindOf(ex, rs) === 'load';
-      for (const r of rs.filter(r => r.done)) add(identityOf(ex), ex.exercise_name, parseFloat(r.weight) || 0, parseInt(r.reps, 10) || 0, r.setId, r.kind, weighted);
+      for (const r of rs.filter(r => r.done)) add(identityOf(ex), ex.exercise_name, parseFloat(r.weight) || 0, parseInt(r.reps, 10) || 0, r.setId, r.kind, weighted, unknownType(ex.exercise_id));
     }
     // Sets under "Also saved in this workout" (legacy sets, or sets for exercises no longer in the plan): same rule,
     // judged by that exercise's own tracking (loaded with the workout), otherwise by its sets. Weights are already in
@@ -905,27 +934,35 @@ export default function LogPage() {
     const orphanTracking: Record<string, string | null> = {};
     const orphanWeights: Record<string, { weight: number }[]> = {};
     for (const o of orphans) {
-      const key = orphanKey(o), tracking = o.tracking ?? (o.exerciseId ? meta[o.exerciseId]?.tracking ?? null : null);
+      const key = orphanKey(o), tracking = o.tracking ?? trackingOf(o.exerciseId);
       orphanTracking[key] ??= tracking; (orphanWeights[key] ??= []).push(...o.sets.map(x => ({ weight: x.weight })));
       const weighted = measureOf(tracking, o.sets) === 'load';
-      for (const x of o.sets) add(key, o.name, x.weight, x.reps, x.id, null, weighted);
+      for (const x of o.sets) add(key, o.name, x.weight, x.reps, x.id, null, weighted, !tracking && unknownType(o.exerciseId));
     }
     const exCount = lifts.size;
     for (const [key, lift] of lifts) {
+      if (unknownLifts.has(key)) continue; // no record judged for a lift whose type is unknown: it could be wrong
       const ex = exercises.find(e => identityOf(e) === key);
-      const before = bestSet[key];
+      let before: Best | undefined = bestSet[key];
       // A lift with sets in a block is measured as before; a lift with only older sets (or both) also uses those sets'
       // tracking and weights, so a lift seen only under "Also saved" is never misread as bodyweight.
       const kind = ex && !orphanWeights[key] ? kindOf(ex, rows[ex.id] ?? [])
-        : measureOf((ex?.exercise_id ? meta[ex.exercise_id]?.tracking : null) ?? orphanTracking[key] ?? null,
+        : measureOf(trackingOf(ex?.exercise_id) ?? orphanTracking[key] ?? null,
           [...(ex ? (rows[ex.id] ?? []).filter(r => r.done).map(r => ({ weight: parseFloat(r.weight) || 0 })) : []), ...(orphanWeights[key] ?? [])]);
+      // The type was unknown when the best so far was judged (guessed from weights) and is known now: judge it again,
+      // from the same earlier sets, the exercise's own way. If those sets weren't read, the best can't be verified:
+      // no record (a guessed best could make 40 lb assistance "beat" 60 lb).
+      if (unknownAtLoad.has(key)) {
+        before = bestRows.current ? bestSoFar([ex ?? { id: key, exercise_id: key, exercise_name: lift.name }], bestRows.current, () => kind)[key] : undefined;
+        if (!bestRows.current) continue;
+      }
       const top = bestOf(kind, lift.sets);
       // A record only when this workout beat the best so far the exercise's own way (more assistance never counts).
       if (!deload && top && before && better(kind, top, before)) prs.push({ name: lift.name, now: setText(kind, top, unit), before: setText(kind, before, unit) });
     }
     const firstTime = Object.keys(bestSet).length === 0;
     const minutes = Math.max(1, Math.round((Date.now() - new Date(session.started_at).getTime()) / 60000));
-    setSummary({ dayName, minutes, exercises: exCount, sets, volume: Math.round(volume), prs, firstTime });
+    setSummary({ dayName, minutes, exercises: exCount, sets, volume: volumeUnknown ? null : Math.round(volume), prs, firstTime });
     setOwn(LS.draft(session.id), null); stopRest();
     setSession(null);
     closingRef.current = false; setClosing(false);
@@ -1040,7 +1077,9 @@ export default function LogPage() {
             <div key={k} className={card}><div className="text-xs uppercase tracking-wide text-fl-tx2">{k}</div><div className="text-2xl font-bold tabular-nums">{v}</div></div>
           ))}
         </div>
-        <p className="mb-5 text-sm text-fl-tx2">Total lifted: {summary.volume.toLocaleString('en-US')} {unitLabel(unit)} (weight × reps of weighted sets, added up; a dumbbell counts once, per hand; assisted, bodyweight and timed sets aren&apos;t included).</p>
+        {summary.volume === null
+          ? <p className="mb-5 text-sm text-fl-tx2">Total lifted unavailable. Some exercise types couldn&apos;t be loaded, so a total could count assistance or bodyweight as weight. Every set is saved.</p>
+          : <p className="mb-5 text-sm text-fl-tx2">Total lifted: {summary.volume.toLocaleString('en-US')} {unitLabel(unit)} (weight × reps of weighted sets, added up; a dumbbell counts once, per hand; assisted, bodyweight and timed sets aren&apos;t included).</p>}
         <button onClick={() => setSummary(null)} className="h-12 w-full rounded-xl bg-fl-acc text-base font-bold text-fl-on-acc">Done</button>
       </main>
     );
