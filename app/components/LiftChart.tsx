@@ -3,7 +3,7 @@
 // end-dot with a surface ring, the latest value labelled. Tap, drag or use arrow keys to read any
 // workout; the same numbers are always listed in the table under the chart.
 import { useState } from 'react';
-import { setLabel, type Point } from '../lib/progressStats';
+import { setLabel, recordName, dateLabel, type Point } from '../lib/progressStats';
 import { chartMeaning, lowerIsBetter, type MeasureKind } from '../lib/measure';
 import { show, label, type Unit } from '../lib/units';
 
@@ -42,11 +42,11 @@ export default function LiftChart({ points: raw, kind, name, unit = 'lb' }: { po
   return (
     <div>
       <div className="mb-1 flex items-baseline justify-between text-sm" aria-live="polite">
-        <span className="font-semibold tabular-nums text-fl-tx">{setLabel(cur, unit, kind)}{cur.record && <span className="ml-1.5 text-xs font-semibold text-fl-ok">New record</span>}{cur.deload && <span className="ml-1.5 text-xs font-semibold text-fl-tx2">Deload</span>}{cur.weightUp && <span className="ml-1.5 text-xs font-semibold text-fl-ok">▲ Moved up to {show(cur.workWeight, unit)} {unitName}</span>}</span>
-        <span className="text-xs tabular-nums text-fl-tx2">{fmt(cur.date)}</span>
+        <span className="font-semibold tabular-nums text-fl-tx">{setLabel(cur, unit, kind)}{cur.record && <span className="ml-1.5 text-xs font-semibold text-fl-ok-text">New {recordName(kind).toLowerCase()}</span>}{cur.deload && <span className="ml-1.5 text-xs font-semibold text-fl-tx2">Deload</span>}{cur.weightUp && <span className="ml-1.5 text-xs font-semibold text-fl-ok-text">▲ Moved up to {show(cur.workWeight, unit)} {unitName}</span>}</span>
+        <span className="text-xs tabular-nums text-fl-tx2">{dateLabel(cur, points)}</span>
       </div>
       <svg viewBox={`0 0 ${W} ${H}`} className="block w-full touch-none select-none outline-none" role="img" tabIndex={0}
-        aria-label={`${name}: ${points.length} workouts${points.length > line.length ? ` (${points.length - line.length} deload)` : ''}${points.some(p => p.weightUp) ? `, moved up in weight ${points.filter(p => p.weightUp).length} ${points.filter(p => p.weightUp).length === 1 ? 'time' : 'times'}` : ''}, plotting ${chartMeaning(kind, unit)}, first ${setLabel(points[0], unit, kind)} on ${fmt(points[0].date)}, latest ${setLabel(last, unit, kind)} on ${fmt(last.date)}. Use left and right arrow keys to read each workout.`}
+        aria-label={`${name}: ${points.length} workouts${points.length > line.length ? ` (${points.length - line.length} deload)` : ''}${points.some(p => p.weightUp) ? `, moved up in weight ${points.filter(p => p.weightUp).length} ${points.filter(p => p.weightUp).length === 1 ? 'time' : 'times'}` : ''}, plotting ${chartMeaning(kind, unit)}, first ${setLabel(points[0], unit, kind)} on ${fmt(points[0].date)}, latest ${setLabel(last, unit, kind)} on ${dateLabel(last, points)}. Use left and right arrow keys to read each workout.`}
         onPointerMove={e => nearest(e.clientX, e.currentTarget)} onPointerDown={e => nearest(e.clientX, e.currentTarget)}
         onPointerLeave={() => setHover(null)}
         onKeyDown={e => {

@@ -93,13 +93,13 @@ test('progress in plain words: +lb, +reps, and a headline sentence', () => {
     S('b', '2026-11-09T18:00:00', [['Bench', [[155, 8]]], ['Row', [[100, 11]]], ['Pull Up', [[0, 8]]], ['Curl', [[30, 9]]]]),
   ]);
   const by = (n: string) => lifts.find(l => l.name === n)!;
-  assert.equal(improvement(by('Bench')), '+20 lb');
-  assert.equal(improvement(by('Row')), '+3 reps');
+  assert.equal(improvement(by('Bench')), 'Best set +20 lb');
+  assert.equal(improvement(by('Row')), 'Best set +3 reps');
   assert.equal(improvement(by('Pull Up')), '+3 reps');
   assert.equal(improvement(by('Curl')), null); // a dip is not shown as progress
-  assert.equal(improvement(by('Bench'), 'kg'), '+9.1 kg');
+  assert.equal(improvement(by('Bench'), 'kg'), 'Best set +9.1 kg');
   const s = summary([], lifts); s.workouts = 2;
-  assert.equal(headline(lifts, s), "You're stronger on 3 of 4 lifts since you started.");
+  assert.equal(headline(lifts, s), '4 of your 4 lifts have more than one workout to compare; 3 of them are better than the first time.');
   assert.match(headline(lifts, { ...s, workouts: 1 }), /starting numbers/);
 });
 
@@ -110,8 +110,8 @@ test('weight increases are marked on the chart and credited, even when the estim
   const [a] = liftProgress([W('1', '2026-11-02T18:00:00', 100, [12, 12, 12]), W('2', '2026-11-09T18:00:00', 105, [8, 8, 8])]);
   assert.ok(a.points[1].value < a.points[0].value);
   assert.deepEqual(a.points.map(p => p.weightUp), [false, true]);
-  assert.equal(improvement(a), '+5 lb'); // not null, never "weaker"
-  assert.match(headline([a], { workouts: 2, thisMonth: 2, weekStreak: 2, recordsLast30: 0 }), /stronger on 1 of 1/);
+  assert.equal(improvement(a), 'Working weight +5 lb'); // not null, never "weaker"; named, since the best set didn't move
+  assert.match(headline([a], { workouts: 2, thisMonth: 2, weekStreak: 2, recordsLast30: 0 }), /1 of your 1 lift has more than one workout to compare, and it's better/);
   // same weight with more reps: not a weight increase
   const [b] = liftProgress([W('1', '2026-11-02T18:00:00', 100, [10, 9, 8]), W('2', '2026-11-09T18:00:00', 100, [10, 10, 9])]);
   assert.deepEqual(b.points.map(p => p.weightUp), [false, false]);
@@ -173,4 +173,25 @@ test('501 workouts: the newest still counts toward this month, the streak and re
   assert.ok(sum.thisMonth >= 1);
   assert.ok(lifts[0].points.at(-1)!.record);
   assert.equal(lifts[0].best.weight, 200);
+});
+
+import { workingChange, recordName, dateLabel } from '../app/lib/progressStats.ts';
+// UX-11: what improved, said so it adds up with what's on screen.
+test('UX-11: one comparable lift among four is named as such', () => {
+  const lifts = liftProgress([
+    S('a', '2026-12-01T18:00:00', [['Leg Press', [[90, 10]]], ['Plank', [[0, 45]]], ['Row', [[70, 10]]], ['Curl', [[30, 10]]]]),
+    S('b', '2026-12-03T18:00:00', [['Leg Press', [[100, 12]]]]),
+  ]);
+  assert.equal(headline(lifts, { workouts: 2, thisMonth: 2, weekStreak: 1, recordsLast30: 1 }), "1 of your 4 lifts has more than one workout to compare, and it's better than the first time.");
+});
+test('UX-11: a working-weight step the best set does not show gets its own numbers', () => {
+  // First 90 x 10, best 100 x 12, then a heavy day at 130 x 1 x 3: best set +10, working weight 90 -> 130.
+  const [l] = liftProgress([S('a', '2026-12-01T18:00:00', [['Leg Press', [[90, 10]]]]), S('b', '2026-12-03T18:00:00', [['Leg Press', [[100, 12]]]]), S('c', '2026-12-05T18:00:00', [['Leg Press', [[130, 1], [130, 1], [130, 1]]]])]);
+  assert.equal(improvement(l), 'Best set +10 lb'); // matches "First 90 lb × 10 · Best 100 lb × 12"
+  assert.deepEqual(workingChange(l), { from: 90, to: 130 });
+});
+test('UX-11: records say what kind they are; same-day workouts get a time', () => {
+  assert.equal(recordName('load'), 'Strength record'); assert.equal(recordName('assisted'), 'Least-assistance record'); assert.equal(recordName('time'), 'Longest hold');
+  const a = { date: new Date('2026-12-12T10:00:00') }, b = { date: new Date('2026-12-12T18:00:00') }, c = { date: new Date('2026-12-14T09:00:00') };
+  assert.equal(dateLabel(a, [a, b, c]), 'Dec 12, 10:00 AM'); assert.equal(dateLabel(b, [a, b, c]), 'Dec 12, 6:00 PM'); assert.equal(dateLabel(c, [a, b, c]), 'Dec 14');
 });
