@@ -158,7 +158,7 @@ export default function SettingsPage() {
         {injuryAreas.length > 0 && <p className="mt-1 text-sm"><span className="font-semibold">We&apos;ll go easy on:</span> {AREAS.filter(a => injuryAreas.includes(a.id)).map(a => a.title.toLowerCase()).join(', ')}</p>}
         <p className="mt-2 text-xs leading-relaxed text-fl-tx2">Rest comes first. If an injury is recent, painful or still healing, give it time and check with a doctor or physical therapist. Forgeload doesn&apos;t diagnose or treat injuries.</p>
         {injury !== savedInjury && <button onClick={saveInjury} className="mt-3 flex h-11 w-full items-center justify-center rounded-xl bg-fl-s2 font-semibold">Save</button>}
-        {aboutMsg && <p role="status" className="mt-3 text-sm text-fl-ok">{aboutMsg}</p>}
+        {aboutMsg && <p role="status" className="mt-3 text-sm text-fl-ok-text">{aboutMsg}</p>}
       </section>
 
       <section className={card}>
@@ -175,7 +175,7 @@ export default function SettingsPage() {
             </span>
           </button>
         ))}
-        {effortMsg && <p role="status" className="mt-2 text-sm text-fl-ok">{effortMsg}</p>}
+        {effortMsg && <p role="status" className="mt-2 text-sm text-fl-ok-text">{effortMsg}</p>}
       </section>
 
       <NotificationSettings />
@@ -202,7 +202,7 @@ export default function SettingsPage() {
             </button>
           ))}
         </div>
-        {prefMsg && <p role="status" className="mt-3 text-sm text-fl-ok">{prefMsg}</p>}
+        {prefMsg && <p role="status" className="mt-3 text-sm text-fl-ok-text">{prefMsg}</p>}
       </section>
 
       <section className={card}>
@@ -212,7 +212,7 @@ export default function SettingsPage() {
           <button className={btn} disabled={!!busy} onClick={() => exportAs('json')}>{busy === 'json' ? 'Preparing...' : 'Download all data (JSON)'}</button>
           <button className={btn} disabled={!!busy} onClick={() => exportAs('csv')}>{busy === 'csv' ? 'Preparing...' : 'Download sets (CSV)'}</button>
         </div>
-        {msg && <p role="status" className="mt-3 text-sm text-fl-ok">{msg}</p>}
+        {msg && <p role="status" className="mt-3 text-sm text-fl-ok-text">{msg}</p>}
       </section>
 
       <section className={`rounded-2xl bg-fl-s1 p-5 border border-fl-bad/40`}>

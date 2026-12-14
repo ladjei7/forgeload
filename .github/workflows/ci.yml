@@ -81,7 +81,7 @@ jobs:
     if: github.event_name != 'deployment_status'
     needs: logic
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -108,6 +108,13 @@ jobs:
         with:
           name: ui-gate-screens
           path: /tmp/*.png
+          if-no-files-found: ignore
+      # Mobile screenshots (390 and 320 px, Chromium emulation) from the UI/UX audit scenario, kept for review.
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ux-audit-screens
+          path: /tmp/uxa/gate-*.png
           if-no-files-found: ignore
 
   hosted:

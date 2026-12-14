@@ -12,7 +12,7 @@ import { recommend, buildProfile, headline, stepText, stepProblem, type Recommen
 import { restoreRest, type Rest } from '../lib/restTimer';
 import { loadLiveHistory, loadBestRows } from '../lib/historyQuery';
 import { liveHistory, bestSoFar, sameExercise, historyUnavailable, type Best } from '../lib/liveHistory';
-import { measureOf, bestOf, better, setText, countsForRecords } from '../lib/measure';
+import { measureOf, bestOf, better, setText, countsForRecords, unloggable, unloggableReason } from '../lib/measure';
 import { exerciseKey } from '../lib/engine/fromDb';
 import { pickCheckIns, recentlySwappedIn, SWAP_DAYS, type CheckInReason } from '../lib/effortCheckIns';
 import { loadEvents } from '../lib/events';
@@ -51,9 +51,20 @@ type Session = { id: string; workout_day_id: string; started_at: string; is_delo
 type Prev = { sets: PrevSet[] };
 /** Sets saved in this workout that can't be placed in a block (see lib/occurrence.ts assignLogs). Shown, never hidden. */
 type Orphan = { logId: string; reason: Unassigned['reason']; name: string; exerciseId: string | null; tracking: string | null; rx: string; sets: { id: string; weight: number; reps: number; rir: number | null }[] };
+/** Workouts longer than this get a note that the time includes time away (UX-10). */
+const LONG_WORKOUT_MIN = 180;
+/** "45 min", "1 h 20 min", "20 h 26 min". */
+function duration(min: number): string {
+  if (min < 60) return `${min} min`;
+  const h = Math.floor(min / 60), m = min % 60;
+  return m ? `${h} h ${m} min` : `${h} h`;
+}
+
 type Summary = {
   /** volume: null when a weighted set's exercise type couldn't be read, so any total could be wrong (#8). */
   dayName: string; minutes: number; exercises: number; sets: number; volume: number | null;
+  /** UX-10: sets counted that were saved without a block (shown under "Also saved in this workout"). */
+  unplaced: number;
   prs: { name: string; now: string; before: string }[];
   firstTime: boolean;
 };
@@ -543,7 +554,12 @@ export default function LogPage() {
 
   const restLeft = rest ? (rest.paused ?? Math.max(0, Math.ceil((rest.end - now) / 1000))) : 0;
   const elapsed = session ? Math.max(0, Math.floor((now - Date.parse(session.started_at)) / 1000)) : 0;
+  const longOpen = elapsed >= LONG_WORKOUT_MIN * 60;
   const clock = (sec: number) => (sec >= 3600 ? `${Math.floor(sec / 3600)}:${String(Math.floor((sec % 3600) / 60)).padStart(2, '0')}:${String(sec % 60).padStart(2, '0')}` : mmss(sec));
+  // UX-14: exercises whose tracking type Train can't log. They stay visible (with Swap) but never take a set,
+  // and they don't count toward progress or the "not logged" warning at Finish.
+  const blockedIds = new Set(exercises.filter(e => unloggable(meta[e.exercise_id ?? '']?.tracking)).map(e => e.id));
+  const loggableRows = (all: Record<string, SetRow[]>) => Object.entries(all).filter(([id]) => !blockedIds.has(id)).flatMap(([, v]) => v);
   const doneCount = Object.values(rows).flat().filter(r => r.done).length;
   const orphanSetCount = orphans.reduce((n, o) => n + o.sets.length, 0);
   // A lift that appears more than once today is labeled by block ("block 2 of 2"), on screen and for screen readers.
@@ -571,7 +587,7 @@ export default function LogPage() {
     }
     const nextHere = rs.findIndex((r, k) => k > i && !r.done);
     const idx = exercises.findIndex(e => e.id === ex.id);
-    const nextEx = nextHere >= 0 ? null : exercises.slice(idx + 1).find(e => (rowsRef.current[e.id] ?? []).some(r => !r.done));
+    const nextEx = nextHere >= 0 ? null : exercises.slice(idx + 1).find(e => !blockedIds.has(e.id) && (rowsRef.current[e.id] ?? []).some(r => !r.done));
     if (afterQuestion && focus) setFocusId('');
     const id = focus ? 'focus-entry' : nextHere >= 0 ? `set-${ex.id}-${nextHere}` : nextEx ? `set-${nextEx.id}-${(rowsRef.current[nextEx.id] ?? []).findIndex(r => !r.done)}` : '';
     if (!id) return;
@@ -723,6 +739,7 @@ export default function LogPage() {
   async function toggleSet(ex: PlanEx, i: number, confirmed = false, group?: string) {
     unlockAudio(); // a tap: lets the rest-end beep play later
     if (!session || closingRef.current) return;
+    if (blockedIds.has(ex.id)) return; // UX-14: never log an unsupported type as weight × reps
     const key = `${ex.id}:${i}`;
     const t0 = clockNow();
     if (!taps.current.allow(key, confirmed ? 'confirm' : 'toggle', t0, group)) return; // double taps: see lib/tapGuard
@@ -865,11 +882,11 @@ export default function LogPage() {
     // The workout as it is now, including anything logged, corrected or undone while Finish waited (R-01).
     const { rows, orphans, exercises, deload } = latest.current;
     // Every set was undone during the wait (legacy sets count as logged): an empty workout is discarded, not finished.
-    if (Object.values(rows).flat().every(r => !r.done) && orphans.every(o => o.sets.length === 0)) {
+    if (loggableRows(rows).every(r => !r.done) && orphans.every(o => o.sets.length === 0)) {
       if (confirm('No sets are logged. Discard this workout?')) await discardWorkout();
       return;
     }
-    const unchecked = Object.values(rows).flat().filter(r => !r.done).length;
+    const unchecked = loggableRows(rows).filter(r => !r.done).length;
     if (unchecked > 0 && !confirm(`${unchecked} set${unchecked === 1 ? '' : 's'} not checked off will be skipped. Finish workout?`)) return;
     // From here to the summary, set entry pauses, so the summary is exactly what was confirmed and saved.
     closingRef.current = true; setClosing(true);
@@ -933,6 +950,7 @@ export default function LogPage() {
     };
     const orphanTracking: Record<string, string | null> = {};
     const orphanWeights: Record<string, { weight: number }[]> = {};
+    const countedBefore = counted.size;
     for (const o of orphans) {
       const key = orphanKey(o), tracking = o.tracking ?? trackingOf(o.exerciseId);
       orphanTracking[key] ??= tracking; (orphanWeights[key] ??= []).push(...o.sets.map(x => ({ weight: x.weight })));
@@ -940,6 +958,7 @@ export default function LogPage() {
       for (const x of o.sets) add(key, o.name, x.weight, x.reps, x.id, null, weighted, !tracking && unknownType(o.exerciseId));
     }
     const exCount = lifts.size;
+    const unplaced = counted.size - countedBefore;
     for (const [key, lift] of lifts) {
       if (unknownLifts.has(key)) continue; // no record judged for a lift whose type is unknown: it could be wrong
       const ex = exercises.find(e => identityOf(e) === key);
@@ -962,7 +981,7 @@ export default function LogPage() {
     }
     const firstTime = Object.keys(bestSet).length === 0;
     const minutes = Math.max(1, Math.round((Date.now() - new Date(session.started_at).getTime()) / 60000));
-    setSummary({ dayName, minutes, exercises: exCount, sets, volume: volumeUnknown ? null : Math.round(volume), prs, firstTime });
+    setSummary({ dayName, minutes, exercises: exCount, sets, volume: volumeUnknown ? null : Math.round(volume), prs, firstTime, unplaced });
     setOwn(LS.draft(session.id), null); stopRest();
     setSession(null);
     closingRef.current = false; setClosing(false);
@@ -971,11 +990,11 @@ export default function LogPage() {
 
   // ---------- render ----------
 
-  const allRows = Object.values(rows).flat();
+  const allRows = loggableRows(rows);
   // Sets that couldn't be placed in a block are saved sets too: they count, so the total matches the record.
   const orphanSets = orphans.reduce((n, o) => n + o.sets.length, 0);
   const totalSets = allRows.length + orphanSets, doneSets = allRows.filter(r => r.done).length + orphanSets;
-  const currentEx = session ? exercises.find(e => (rows[e.id] ?? []).some(r => !r.done))?.id : undefined;
+  const currentEx = session ? exercises.find(e => !blockedIds.has(e.id) && (rows[e.id] ?? []).some(r => !r.done))?.id : undefined;
 
   const card = 'rounded-2xl bg-fl-s1 border border-fl-line p-4';
   // Typed numbers: bright and semi-bold. Suggested numbers (placeholders): dimmer and regular weight, still readable.
@@ -1073,11 +1092,20 @@ export default function LogPage() {
           </section>
         )}
         <div className="mb-4 grid grid-cols-3 gap-2">
-          {[['Time', `${summary.minutes} min`], ['Exercises', String(summary.exercises)], ['Sets', String(summary.sets)]].map(([k, v]) => (
+          {[['Time', duration(summary.minutes)], ['Exercises', String(summary.exercises)], ['Sets', String(summary.sets)]].map(([k, v]) => (
             <div key={k} className={card}><div className="text-xs uppercase tracking-wide text-fl-tx2">{k}</div><div className="text-2xl font-bold tabular-nums">{v}</div></div>
           ))}
         </div>
-        {summary.volume === null
+        {/* UX-10: a workout left open (overnight, or resumed much later) says so, instead of a nonsense workout length. */}
+        {summary.minutes > LONG_WORKOUT_MIN && (
+          <p role="note" className="mb-3 rounded-xl bg-fl-s2 p-3 text-sm text-fl-tx2">This workout was open for {duration(summary.minutes)}, from when you started it until you tapped Finish. If you took a break or left it open, that time is included; your sets and totals aren&apos;t affected.</p>
+        )}
+        {summary.unplaced > 0 && (
+          <p className="mb-2 text-sm text-fl-tx2">Includes {summary.unplaced} earlier {summary.unplaced === 1 ? 'set' : 'sets'} saved without a block (listed under &quot;Also saved in this workout&quot;), counted once each.</p>
+        )}
+        {summary.volume === 0
+          ? <p className="mb-5 text-sm text-fl-tx2">No total lifted: this workout has only assisted, bodyweight or timed sets, which aren&apos;t added up as weight.</p>
+          : summary.volume === null
           ? <p className="mb-5 text-sm text-fl-tx2">Total lifted unavailable. Some exercise types couldn&apos;t be loaded, so a total could count assistance or bodyweight as weight. Every set is saved.</p>
           : <p className="mb-5 text-sm text-fl-tx2">Total lifted: {summary.volume.toLocaleString('en-US')} {unitLabel(unit)} (weight × reps of weighted sets, added up; a dumbbell counts once, per hand; assisted, bodyweight and timed sets aren&apos;t included).</p>}
         <button onClick={() => setSummary(null)} className="h-12 w-full rounded-xl bg-fl-acc text-base font-bold text-fl-on-acc">Done</button>
@@ -1117,10 +1145,19 @@ export default function LogPage() {
         <div className="min-w-0">
           <div className="text-xs uppercase tracking-wide text-fl-tx2">{session ? 'Workout in progress' : dayId === suggestedDayId ? 'Up next' : 'Selected workout'}</div>
           <h1 className="truncate text-3xl font-bold">{dayName}</h1>
-          <div className="text-sm text-fl-tx2">{plans.find(p => p.id === planId)?.name} · workout {days.findIndex(d => d.id === dayId) + 1} of {days.length}{session && <> · <span className="tabular-nums" aria-label={`Elapsed ${clock(elapsed)}`}>{clock(elapsed)}</span></>}</div>
+          <div className="text-sm text-fl-tx2">{plans.find(p => p.id === planId)?.name} · workout {days.findIndex(d => d.id === dayId) + 1} of {days.length}{session && (longOpen
+            ? <> · <span className="tabular-nums" aria-label={`Open for ${duration(Math.floor(elapsed / 60))}`}>{duration(Math.floor(elapsed / 60))}</span></>
+            : <> · <span className="tabular-nums" aria-label={`Elapsed ${clock(elapsed)}`}>{clock(elapsed)}</span></>)}</div>
         </div>
         {session && <button onClick={finishWorkout} disabled={finishing || closing || discarding} aria-busy={finishing || closing} className="h-11 shrink-0 rounded-xl bg-fl-acc px-4 font-bold text-fl-on-acc disabled:opacity-70">{closing ? 'Finishing…' : finishing ? 'Saving…' : 'Finish'}</button>}
       </div>
+
+      {/* UX-10: a resumed workout that has been open for hours says so; the summary repeats it at Finish. */}
+      {session && longOpen && (
+        <p role="note" className="mb-4 rounded-xl bg-fl-s2 p-3 text-sm text-fl-tx2">
+          Started {new Date(session.started_at).toLocaleString('en-US', { weekday: 'short', hour: 'numeric', minute: '2-digit' })}, open for {duration(Math.floor(elapsed / 60))}. Your logged sets are safe. The workout time includes the break; tap Finish when you&apos;re done.
+        </p>
+      )}
 
       {session && totalSets > 0 && (
         // UX-03: the progress bar holds no controls. Reading order: progress, then the two switches, then the save status.
@@ -1142,7 +1179,7 @@ export default function LogPage() {
             if (failed) return <p role="alert" className={`${base} text-fl-bad`}>{failed} set{failed === 1 ? '' : 's'} not saved to your account. <button onClick={() => void syncNow(true)} className="underline">Retry</button></p>;
             if (waiting && !ob.online) return <p role="status" className={`${base} text-fl-tx2`}>Offline. {waiting} set{waiting === 1 ? ' is' : 's are'} saved on this device and will sync when you reconnect.</p>;
             if (waiting) return <p role="status" className={`${base} text-fl-tx2`}>Syncing {waiting} set{waiting === 1 ? '' : 's'}…</p>;
-            if (doneSets) return <p role="status" className={`${base} text-fl-ok`}>✓ All sets saved to your account</p>;
+            if (doneSets) return <p role="status" className={`${base} text-fl-ok-text`}>✓ All sets saved to your account</p>;
             return null;
           })()}
           {finishBlocked && (() => {
@@ -1230,6 +1267,9 @@ export default function LogPage() {
         const secs = pf?.measure === 'seconds';
         const wLabel = `${bw ? '+' : ''}${unit === 'kg' ? 'Kg' : 'Lb'}${assisted ? ' assist' : ''}`;
         const rLabel = secs ? 'Sec' : 'Reps';
+        // UX-14: "Last time" says what the numbers are (seconds, assistance, added weight), never a bare weight × reps.
+        const fmtSet = (w: number, r: number) => secs ? (w > 0 ? `${w} × ${r}s` : `${r}s`) : assisted ? (w > 0 ? `${w} assist × ${r}` : `${r}, no assist`) : bw ? (w > 0 ? `+${w} × ${r}` : `${r} reps`) : `${w} × ${r}`;
+        const plainLoad = !secs && !assisted && !bw;
         const tRep = (i: number) => { const v = t.repsBySet?.at(i) ?? t.repsBySet?.at(-1); return v === undefined ? '' : String(v); };
         const loadNote = [m?.load === 'per_side' ? 'Weight is per side' : pf?.perDumbbell ? (m?.equipment === 'Kettlebell' ? 'Weight is per kettlebell' : 'Weight is per dumbbell') : '',
           assisted ? 'Weight is the assistance' : '', m?.unilateral ? 'Reps are per side' : ''].filter(Boolean).join(' · ');
@@ -1239,8 +1279,8 @@ export default function LogPage() {
         return (
           <section key={ex.id} aria-label={exLabel(ex)} className={`${card} mb-3 ${currentEx === ex.id ? '!border-fl-field' : ''} ${folded ? '!py-3' : ''}`}>
             <div className="flex items-baseline justify-between gap-2">
-              <h2 className="min-w-0 text-lg font-bold leading-snug">{folded && <span className="mr-1 text-fl-ok" aria-hidden="true">✓</span>}{ex.exercise_name}</h2>
-              {session && rs.length > 0 && <span className="shrink-0 text-xs tabular-nums text-fl-tx2">{rs.filter(r => r.done).length}/{rs.length}</span>}
+              <h2 className="min-w-0 text-lg font-bold leading-snug">{folded && <span className="mr-1 text-fl-ok-text" aria-hidden="true">✓</span>}{ex.exercise_name}</h2>
+              {session && rs.length > 0 && !blockedIds.has(ex.id) && <span className="shrink-0 text-xs tabular-nums text-fl-tx2">{rs.filter(r => r.done).length}/{rs.length}</span>}
             </div>
             {folded ? (
               <div className="flex items-center justify-between gap-2 text-sm text-fl-tx2">
@@ -1276,6 +1316,11 @@ export default function LogPage() {
                 <p className="mt-2 text-xs text-fl-tx2">Only today changes unless you tick the box. Your past sets stay in your history either way.</p>
               </div>
             )}
+            {blockedIds.has(ex.id) ? (
+              <p role="note" className="mt-2 rounded-xl bg-fl-s2 p-3 text-sm text-fl-tx2">
+                Forgeload can&apos;t log {unloggableReason(m?.tracking ?? '')} yet, so this exercise can&apos;t be logged here and nothing is saved as weight × reps. The rest of the workout works as usual{session ? '; you can also swap it for today.' : '.'}
+              </p>
+            ) : <>
             {/* Today's target: the number and one short line; the full reasoning is one tap away. */}
             <div className="mb-2 mt-2 border-l-4 border-fl-acc pl-3">
               <div className="flex items-center justify-between gap-2">
@@ -1318,7 +1363,7 @@ export default function LogPage() {
             {t.alternative && session && !rs.every(r => r.done) && (
               <button onClick={() => applyAlternative(ex)} className="mb-2 h-10 rounded-lg border border-fl-field px-3 text-sm font-semibold">{t.alternative.label}</button>
             )}
-            {!session && <p className="text-sm tabular-nums text-fl-tx2">{p?.sets.length ? `Last time: ${[...new Set(p.sets.map(x => x.weight))].length === 1 ? `${p.sets[0].weight} × ${p.sets.map(x => x.reps).join(', ')}` : p.sets.map(x => `${x.weight}×${x.reps}`).join(', ')}` : histFailed ? 'Past workouts didn’t load' : 'No history yet'}</p>}
+            {!session && <p className="text-sm tabular-nums text-fl-tx2">{p?.sets.length ? `Last time: ${plainLoad && [...new Set(p.sets.map(x => x.weight))].length === 1 ? `${p.sets[0].weight} × ${p.sets.map(x => x.reps).join(', ')}` : p.sets.map(x => fmtSet(x.weight, x.reps)).join(', ')}` : histFailed ? 'Past workouts didn’t load' : 'No history yet'}</p>}
 
             {focus && session && (() => {
               const ai = rs.findIndex(x => !x.done);
@@ -1338,7 +1383,7 @@ export default function LogPage() {
                           <li key={i}>
                             <button type="button" aria-expanded={open} aria-label={`Edit set ${i + 1}: ${x.weight}×${x.reps}${kind}${where ? `, ${where}` : ', saved to your account'}`}
                               onClick={() => setEditing(open ? null : { exId: ex.id, idx: i, weight: x.weight, reps: x.reps, rir: x.rir ?? '' })}
-                              className={`min-h-11 rounded-lg px-2.5 py-1 text-sm tabular-nums text-fl-ok ${x.state === 'local' ? 'border border-dashed border-fl-ok' : 'bg-fl-ok/15'} ${open ? 'ring-2 ring-fl-acc' : ''}`}>
+                              className={`min-h-11 rounded-lg px-2.5 py-1 text-sm tabular-nums text-fl-ok-text ${x.state === 'local' ? 'border border-dashed border-fl-ok' : 'bg-fl-ok/15'} ${open ? 'ring-2 ring-fl-acc' : ''}`}>
                               {x.state === 'local' ? '◌' : '✓'} Set {i + 1}: {x.weight}×{x.reps}{kind}{where ? ` (${where})` : ''} <span className="text-fl-tx2 underline underline-offset-2">Edit</span>
                             </button>
                           </li>
@@ -1378,7 +1423,7 @@ export default function LogPage() {
                     <div id="focus-entry" className="scroll-mb-[150px] scroll-mt-[60px]">
                       <div className="mb-2 flex justify-between text-sm text-fl-tx2">
                         <span>Set {ai + 1} of {rs.length}</span>
-                        {pv && <button type="button" onClick={() => setRow(ex.id, ai, { weight: String(pv.weight), reps: String(pv.reps) })} className="underline decoration-dotted underline-offset-4">Last time {pv.weight}×{pv.reps}</button>}
+                        {pv && <button type="button" onClick={() => setRow(ex.id, ai, { weight: String(pv.weight), reps: String(pv.reps) })} className="underline decoration-dotted underline-offset-4">Last time {fmtSet(pv.weight, pv.reps)}</button>}
                       </div>
                       <div className="grid grid-cols-2 gap-3">
                         <label className="text-xs uppercase tracking-wide text-fl-tx2">{wLabel}
@@ -1420,7 +1465,7 @@ export default function LogPage() {
                     const failedN = rs.filter(x => x.state === 'failed').length, localN = rs.filter(x => x.state === 'local').length;
                     if (failedN) return <p className="font-semibold text-fl-bad">{failedN} set{failedN === 1 ? '' : 's'} not saved to your account. Tap ↻ to retry.</p>;
                     if (localN) return <p className="font-semibold text-fl-tx2">All sets logged. {ob.online ? `Saving ${localN} to your account…` : `${localN === 1 ? 'One is' : `${localN} are`} saved on this device and will sync when you reconnect.`}</p>;
-                    return <p className="font-semibold text-fl-ok">✓ All sets saved to your account.</p>;
+                    return <p className="font-semibold text-fl-ok-text">✓ All sets saved to your account.</p>;
                   })()}
                   {calibBlock(ex, rs, bw)}
                   {effortBlock(ex, rs)}
@@ -1466,7 +1511,7 @@ export default function LogPage() {
                   <button
                     aria-label={r.state === 'failed' ? `Set ${i + 1} not saved to your account. Retry` : r.state === 'local' ? `Set ${i + 1} saved on this device, waiting to sync. Tap to undo` : r.done ? `Set ${i + 1} saved to your account. Tap to undo` : `Log set ${i + 1}`} aria-pressed={r.done}
                     disabled={!session} onClick={() => toggleSet(ex, i)}
-                    className={`h-12 w-12 rounded-xl text-xl font-bold disabled:opacity-40 ${r.state === 'failed' ? 'border-2 border-fl-bad bg-fl-bad/15 text-fl-bad' : r.state === 'local' ? 'border-2 border-dashed border-fl-ok text-fl-ok' : r.done ? 'bg-fl-ok text-fl-on-ok' : 'bg-fl-s2 text-fl-tx2'}`}
+                    className={`h-12 w-12 rounded-xl text-xl font-bold disabled:opacity-40 ${r.state === 'failed' ? 'border-2 border-fl-bad bg-fl-bad/15 text-fl-bad' : r.state === 'local' ? 'border-2 border-dashed border-fl-ok text-fl-ok-text' : r.done ? 'bg-fl-ok text-fl-on-ok' : 'bg-fl-s2 text-fl-tx2'}`}
                   >{r.state === 'failed' ? '↻' : r.state === 'local' ? '◌' : '✓'}</button>
                 </div>
                 {trackRir && session && (r.done
@@ -1497,6 +1542,7 @@ export default function LogPage() {
               </div>
             )}
             {effortBlock(ex, rs)}
+            </>}
             </>}
             </>}
           </section>
@@ -1539,7 +1585,7 @@ export default function LogPage() {
           <div className="flex items-center gap-1.5 px-2 py-1.5">
             <div className="min-w-0 flex-1 pl-1 leading-none">
               <div className="text-[10px] uppercase tracking-wide text-fl-tx2">{restLeft === 0 ? 'Rest over' : rest.paused !== undefined ? 'Paused' : 'Rest'}</div>
-              <div className={`text-2xl font-bold tabular-nums ${restLeft === 0 ? 'text-fl-ok' : ''}`}>{mmss(restLeft)}</div>
+              <div className={`text-2xl font-bold tabular-nums ${restLeft === 0 ? 'text-fl-ok-text' : ''}`}>{mmss(restLeft)}</div>
             </div>
             {restLeft > 0 && <>
               <button onClick={() => adjustRest(-15)} aria-label="15 seconds less rest" className="h-11 w-12 rounded-xl border border-fl-field text-sm">-15</button>

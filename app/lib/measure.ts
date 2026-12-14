@@ -38,6 +38,16 @@ export function measureOf(tracking: string | null | undefined, sets: { weight?: 
   }
 }
 
+/** Tracking types Train can log. Train shows any other type (distance_duration, or one it doesn't know) but never
+ *  logs it, so nothing is saved as weight × reps by mistake (UX-14). No type (older custom lifts) logs as before. */
+export const LOGGABLE_TRACKING: ReadonlySet<string> = new Set(['weight_reps', 'bodyweight_reps', 'added_weight_reps', 'assisted_reps', 'duration', 'weight_duration']);
+export function unloggable(tracking: string | null | undefined): boolean {
+  return !!tracking && !LOGGABLE_TRACKING.has(tracking);
+}
+export function unloggableReason(tracking: string): string {
+  return tracking === 'distance_duration' ? 'distance and time' : `its tracking type ("${tracking}")`;
+}
+
 /** Comparable score, compared left to right. Higher is better in every position. */
 export function score(kind: MeasureKind, s: MSet): number[] {
   switch (kind) {

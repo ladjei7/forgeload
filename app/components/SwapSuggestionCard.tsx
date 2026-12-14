@@ -69,8 +69,8 @@ export default function SwapSuggestionCard() {
 
   if (undo) return (
     <section className="flex items-center justify-between gap-3 rounded-2xl bg-fl-s1 border border-fl-line p-4 text-sm">
-      <span className={err ? 'text-fl-bad' : 'text-fl-ok'} role={err ? 'alert' : undefined}>{err || undo.msg}</span>
-      <button onClick={undoAccept} disabled={busy} className="h-10 shrink-0 rounded-xl border border-fl-ok px-4 text-fl-ok">Undo</button>
+      <span className={err ? 'text-fl-bad' : 'text-fl-ok-text'} role={err ? 'alert' : undefined}>{err || undo.msg}</span>
+      <button onClick={undoAccept} disabled={busy} className="h-10 shrink-0 rounded-xl border border-fl-ok px-4 text-fl-ok-text">Undo</button>
     </section>
   );
   if (!sug) return err ? <p role="alert" className="rounded-2xl border border-fl-line bg-fl-s1 p-4 text-sm text-fl-bad">{err}</p> : null;

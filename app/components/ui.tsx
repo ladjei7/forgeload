@@ -70,5 +70,5 @@ export function Notice({ msg }: { msg: { kind: 'ok' | 'error'; text: string } | 
   if (!msg) return null;
   return msg.kind === 'error'
     ? <p role="alert" className="rounded-xl bg-fl-s2 p-3 text-sm text-fl-bad">⚠ {msg.text}</p>
-    : <p role="status" className="rounded-xl bg-fl-s2 p-3 text-sm text-fl-ok">{msg.text}</p>;
+    : <p role="status" className="rounded-xl bg-fl-s2 p-3 text-sm text-fl-ok-text">{msg.text}</p>;
 }

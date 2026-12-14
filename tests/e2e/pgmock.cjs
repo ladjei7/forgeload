@@ -30,6 +30,11 @@ function seed(name) {
   db.workout_plans.push({ id: 'p1', name: 'QA plan', is_active: true, created_at: '2026-01-01T00:00:00Z', user_id: 'u1' });
   const custom = { id: 'ex-cable', name: 'ForgeLoad QA Cable Row', user_id: 'u1', tracking_type: 'weight_reps', equipment: 'Cable', mechanic: 'compound', load_convention: null, instructions: null, muscle_group: 'Back', is_custom: true };
   db.exercises.push(custom);
+  // A small built-in catalog (user_id null) for search, Library and guidance tests. No written instructions: the app's
+  // own cues apply where it has them (Leg Press), and an honest fallback where it doesn't.
+  for (const [id, n, m, e, t] of [['ex-legpress', 'Leg Press', 'Quads', 'Machine', 'weight_reps'], ['ex-lpcalf', 'Leg Press Calf Raise', 'Calves', 'Machine', 'weight_reps'],
+    ['ex-sllp', 'Single-Leg Press', 'Quads', 'Machine', 'weight_reps'], ['ex-seated', 'Seated Cable Row', 'Back', 'Cable', 'weight_reps'], ['ex-plank', 'Plank', 'Core', 'Bodyweight', 'duration']])
+    db.exercises.push({ id, name: n, user_id: null, tracking_type: t, equipment: e, mechanic: 'compound', load_convention: 'total', instructions: null, muscle_group: m, is_custom: false, aliases: [] });
   if (name === 'control') {
     db.workout_days.push({ id: 'd1', plan_id: 'p1', day_name: 'Control A', sort_order: 0, user_id: 'u1' });
     ['Leg Press', 'Machine Chest Press', 'Chest-Supported Machine Row'].forEach((n, i) => db.plan_exercises.push({ id: `pe${i + 1}`, workout_day_id: 'd1', exercise_name: n, exercise_id: null, target_sets: 3, rep_min: 8, rep_max: 12, sort_order: i, user_id: 'u1' }));
@@ -98,6 +103,69 @@ function seedUxPullup() {
     const L = `bbbbbbbb-0000-4000-8000-00000000010${i}`;
     db.exercise_logs.push({ id: L, workout_session_id: id, exercise_name: 'Assisted Pull-up', exercise_id: 'ex-apu', plan_exercise_id: 'pe3', sort_order: 2, target_sets: 1, target_rep_min: 6, target_rep_max: 10, effort: null, user_id: 'u1' });
     db.exercise_sets.push({ id: `apu-${i}`, exercise_log_id: L, set_number: 1, reps: 8, weight: w, rir: null, set_type: 'working', skipped: false, completed: true, user_id: 'u1' });
+  });
+}
+// UX-14 guard: seed "ux" plus a built-in rowing erg tracked by distance and time (a type Train can't log),
+// placed between the two Cable Row blocks.
+function seedUxDistance() {
+  seedUx();
+  db.exercises.push({ id: 'ex-erg', name: 'Rowing Erg Distance', user_id: null, tracking_type: 'distance_duration', equipment: 'Machine', mechanic: 'compound', load_convention: 'total', instructions: null, muscle_group: 'Full Body', is_custom: false });
+  db.plan_exercises.find(x => x.id === 'pe2').sort_order = 2;
+  db.plan_exercises.push({ id: 'pe-erg', workout_day_id: 'd1', exercise_name: 'Rowing Erg Distance', exercise_id: 'ex-erg', target_sets: 2, rep_min: 8, rep_max: 12, sort_order: 1, user_id: 'u1' });
+}
+// UX audit fixtures. "week": control plan with two workouts and four finished workouts: Sun Dec 6 23:30 Chicago time
+// (Dec 7 in UTC, so last week locally), Tue Dec 8, and two on Thu Dec 10. Tests fix the browser clock at Thu Dec 10
+// 18:00 Chicago. Variants add a weekly schedule: rest today, planned today, a missed day, or a workout in progress.
+function seedWeek(variant) {
+  seed('control');
+  db.workout_days.push({ id: 'd2', plan_id: 'p1', day_name: 'Control B', sort_order: 1, user_id: 'u1' });
+  db.plan_exercises.push({ id: 'pe4', workout_day_id: 'd2', exercise_name: 'Leg Press', exercise_id: 'ex-legpress', target_sets: 2, rep_min: 8, rep_max: 12, sort_order: 0, user_id: 'u1' });
+  // Weekly variants keep only Sunday and Tuesday, so Thursday's workouts can't count as Friday's done early.
+  const S = variant !== 'rotation' ? [['w-prev', '2026-12-07T05:30:00Z', 'd1'], ['w-tue', '2026-12-08T23:00:00Z', 'd1']]
+    : [['w-prev', '2026-12-07T05:30:00Z', 'd1'], ['w-tue', '2026-12-08T23:00:00Z', 'd1'], ['w-thu1', '2026-12-10T13:00:00Z', 'd2'], ['w-thu2', '2026-12-10T18:00:00Z', 'd1']];
+  S.forEach(([id, at, day], i) => {
+    const start = new Date(+new Date(at) - 50 * 60000).toISOString();
+    db.workout_sessions.push({ id, workout_day_id: day, session_date: at.slice(0, 10), started_at: start, completed_at: at, is_deload: false, day_name: day === 'd1' ? 'Control A' : 'Control B', user_id: 'u1', created_at: start });
+    const L = `cccccccc-0000-4000-8000-00000000000${i}`;
+    db.exercise_logs.push({ id: L, workout_session_id: id, exercise_name: day === 'd1' ? 'Leg Press' : 'Leg Press', exercise_id: 'ex-legpress', plan_exercise_id: day === 'd1' ? 'pe1' : 'pe4', sort_order: 0, target_sets: 3, target_rep_min: 8, target_rep_max: 12, effort: null, user_id: 'u1' });
+    db.exercise_sets.push({ id: `ws-${i}`, exercise_log_id: L, set_number: 1, reps: 10, weight: 200 + i * 10, rir: null, set_type: 'working', skipped: false, completed: true, user_id: 'u1' });
+  });
+  const weekly = slots => db.plan_schedules.push({ plan_id: 'p1', mode: 'weekly', week_start: 0, slots, since: '2026-12-07', user_id: 'u1' });
+  if (variant === 'rest' || variant === 'active') weekly([{ weekday: 1, dayId: 'd1' }, { weekday: 4, dayId: 'd2' }]);  // Tue, Fri: Thursday is a rest day
+  if (variant === 'planned') weekly([{ weekday: 1, dayId: 'd1' }, { weekday: 3, dayId: 'd2' }]);                      // Tue, Thu: Control B today
+  if (variant === 'missed') weekly([{ weekday: 1, dayId: 'd1' }, { weekday: 2, dayId: 'd2' }, { weekday: 4, dayId: 'd1' }]); // Wed was missed
+  if (variant === 'active') db.workout_sessions.push({ id: 'w-open', workout_day_id: 'd2', session_date: '2026-12-10', started_at: '2026-12-10T23:30:00Z', completed_at: null, is_deload: false, day_name: 'Control B', user_id: 'u1', created_at: '2026-12-10T23:30:00Z' });
+}
+// UX-10: seed "ux" plus an OPEN workout started 20 h 26 min ago (left overnight) that already has two legacy sets for
+// the cable row (saved without a block): 80 x 5 and 60 x 9. The test logs three more, in the blocks, then finishes.
+function seedOvernight() {
+  seedUx();
+  const start = new Date(Date.now() - (20 * 60 + 26) * 60000).toISOString();
+  db.workout_sessions.push({ id: 'sess-open', workout_day_id: 'd1', session_date: start.slice(0, 10), started_at: start, completed_at: null, is_deload: false, day_name: 'QA – two prescriptions', user_id: 'u1', created_at: start });
+  const L = 'bbbbbbbb-0000-4000-8000-000000000009';
+  db.exercise_logs.push({ id: L, workout_session_id: 'sess-open', exercise_name: 'ForgeLoad QA Cable Row', exercise_id: 'ex-cable', plan_exercise_id: null, sort_order: 0, target_sets: 2, target_rep_min: 8, target_rep_max: 12, effort: null, user_id: 'u1' });
+  [[80, 5], [60, 9]].forEach(([w, r], i) => db.exercise_sets.push({ id: `on-${i + 1}`, exercise_log_id: L, set_number: i + 1, reps: r, weight: w, rir: null, set_type: 'working', skipped: false, completed: true, user_id: 'u1' }));
+}
+// UX-11/12: four lifts, two with repeat workouts. Leg Press: 90 x 10, 100 x 12 (best), then a heavy day of 130 x 1 x 3
+// (working weight up 40, best set unchanged). Cable row: 80 x 6 then 90 x 3 the same day (Dec 12, 10:00 and 18:00).
+// Plank and Seated Cable Row: once each (a baseline only).
+function seedProgress() {
+  seed('control');
+  const W = [
+    ['g1', '2026-12-01T17:00:00Z', [['ex-legpress', 'Leg Press', [[90, 10]]]]],
+    ['g2', '2026-12-03T17:00:00Z', [['ex-legpress', 'Leg Press', [[100, 12]]], ['ex-plank', 'Plank', [[0, 45]]]]],
+    ['g3', '2026-12-05T17:00:00Z', [['ex-legpress', 'Leg Press', [[130, 1], [130, 1], [130, 1]]], ['ex-seated', 'Seated Cable Row', [[70, 10]]]]],
+    ['g4', '2026-12-12T16:00:00Z', [['ex-cable', 'ForgeLoad QA Cable Row', [[80, 6]]]]],
+    ['g5', '2026-12-13T00:00:00Z', [['ex-cable', 'ForgeLoad QA Cable Row', [[90, 3]]]]],
+  ];
+  let n = 0;
+  W.forEach(([id, at, logs]) => {
+    db.workout_sessions.push({ id, workout_day_id: 'd1', session_date: at.slice(0, 10), started_at: at, completed_at: at, is_deload: false, day_name: 'Control A', user_id: 'u1', created_at: at });
+    logs.forEach(([ex, name, sets], j) => {
+      const L = `dddddddd-0000-4000-8000-0000000000${String(++n).padStart(2, '0')}`;
+      db.exercise_logs.push({ id: L, workout_session_id: id, exercise_name: name, exercise_id: ex, plan_exercise_id: null, sort_order: j, target_sets: sets.length, target_rep_min: 1, target_rep_max: 12, effort: null, user_id: 'u1' });
+      sets.forEach(([w, r], k) => db.exercise_sets.push({ id: `${L}-${k}`, exercise_log_id: L, set_number: k + 1, reps: r, weight: w, rir: null, set_type: 'working', skipped: false, completed: true, user_id: 'u1' }));
+    });
   });
 }
 seed(process.env.SEED || 'fl01');
@@ -247,7 +315,7 @@ http.createServer((req, res) => {
     if (u.pathname === '/__reqs') { if (req.method === 'DELETE') { reqLog.length = 0; return send(200, []); } return send(200, reqLog); }
     if (u.pathname === '/__fail') { failWrites = u.searchParams.get('on') === '1'; return send(200, { failWrites }); }
     if (failWrites && u.pathname.startsWith('/rest/v1/') && ['POST', 'PATCH', 'DELETE'].includes(req.method) && !u.pathname.includes('/rpc/')) return send(503, { message: 'Service Unavailable' });
-    if (u.pathname === '/__reset') { const sd = u.searchParams.get('seed') || 'fl01'; if (sd === 'two') seedTwo(); else if (sd === 'ux') seedUx(); else if (sd === 'uxlegacy') seedUxLegacy(); else if (sd === 'uxremoved') seedUxRemoved(false); else if (sd === 'uxremovedmix') seedUxRemoved(true); else if (sd === 'uxpullup') seedUxPullup(); else if (sd === 'long') seedLong(); else seed(sd); reqLog.length = 0; pushCalls.length = 0; delays = []; fails = []; rpcCalls.length = 0; return send(200, { ok: true }); }
+    if (u.pathname === '/__reset') { const sd = u.searchParams.get('seed') || 'fl01'; if (sd === 'two') seedTwo(); else if (sd === 'ux') seedUx(); else if (sd === 'uxlegacy') seedUxLegacy(); else if (sd === 'uxremoved') seedUxRemoved(false); else if (sd === 'uxremovedmix') seedUxRemoved(true); else if (sd === 'uxpullup') seedUxPullup(); else if (sd === 'uxdistance') seedUxDistance(); else if (sd.startsWith('week')) seedWeek(sd.split('-')[1] || 'rotation'); else if (sd === 'overnight') seedOvernight(); else if (sd === 'progress') seedProgress(); else if (sd === 'long') seedLong(); else seed(sd); reqLog.length = 0; pushCalls.length = 0; delays = []; fails = []; rpcCalls.length = 0; return send(200, { ok: true }); }
     UID = uidFrom(req.headers.authorization) || 'anon';
     if (u.pathname === '/__push') return send(200, pushCalls);
     if (u.pathname.startsWith('/auth/v1/token')) {
@@ -316,7 +384,26 @@ function handle(req, res, u, body, send, fail) {
     }
     if (fail && fail.after) { send = () => { res.destroy(); }; send.lost = true; }
     if (u.pathname.startsWith('/rest/v1/rpc/') && rpc(u.pathname.split('/').pop(), JSON.parse(body || '{}'), send)) return;
-    if (u.pathname.endsWith('/rpc/search_exercises')) return send(200, [{ id: 'ex-seated', name: 'Seated Cable Row', muscle_group: 'Back', equipment: 'Cable', is_custom: false, favorite: false }]);
+    if (u.pathname.endsWith('/rpc/exercise_facets')) {
+      // Muscle and equipment counts over the exercises the user can see (their own and built-in, not archived).
+      const seen = db.exercises.filter(e => (e.user_id == null || e.user_id === 'u1') && !e.archived_at), out = [];
+      for (const [kind, key] of [['muscle', 'muscle_group'], ['equipment', 'equipment']]) {
+        const n = {}; for (const e of seen) if (e[key]) n[e[key]] = (n[e[key]] ?? 0) + 1;
+        for (const [value, c] of Object.entries(n)) out.push({ kind, value, n: c });
+      }
+      return send(200, out);
+    }
+    if (u.pathname.endsWith('/rpc/search_exercises')) {
+      // Like the database function, roughly: words in the name or aliases, the user's own and built-in exercises, ranked
+      // exact, then starts-with, then contains.
+      const a = JSON.parse(body || '{}'); const n = x => String(x ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim(); const q = n(a.q);
+      const rank = e => (n(e.name) === q ? 0 : n(e.name).startsWith(q) ? 1 : 2);
+      const out = db.exercises.filter(e => (e.user_id === null || e.user_id === UID) && !e.archived_at && (!a.muscle || e.muscle_group === a.muscle) && (!a.equip || e.equipment === a.equip)
+        && (!q || q.split(' ').every(w => n(e.name).includes(w) || (e.aliases ?? []).some(al => n(al).includes(w)))))
+        .sort((x, y) => rank(x) - rank(y) || x.name.localeCompare(y.name)).slice(+(a.off || 0), +(a.off || 0) + +(a.lim || 20))
+        .map(e => ({ id: e.id, name: e.name, muscle_group: e.muscle_group, equipment: e.equipment, tracking_type: e.tracking_type, load_convention: e.load_convention ?? 'total', is_custom: e.user_id !== null, instructions: e.instructions ?? null, aliases: e.aliases ?? [], favorite: false }));
+      return send(200, out);
+    }
     if (u.pathname.startsWith('/rest/v1/rpc/')) return send(200, u.pathname.endsWith('my_tier') ? 'free' : []);
     const m = u.pathname.match(/^\/rest\/v1\/([a-z_]+)/); if (!m) return send(404, {});
     const table = m[1]; db[table] ??= [];

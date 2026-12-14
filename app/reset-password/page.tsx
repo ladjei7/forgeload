@@ -62,7 +62,7 @@ export default function ResetPasswordPage() {
 
   const note = msg && (
     <p role={msg.kind === 'error' ? 'alert' : 'status'}
-      className={`mt-4 rounded-xl border bg-fl-s1 p-3 text-sm leading-relaxed ${msg.kind === 'error' ? 'border-fl-bad text-fl-bad' : 'border-fl-ok text-fl-ok'}`}>
+      className={`mt-4 rounded-xl border bg-fl-s1 p-3 text-sm leading-relaxed ${msg.kind === 'error' ? 'border-fl-bad text-fl-bad' : 'border-fl-ok text-fl-ok-text'}`}>
       {msg.kind === 'error' ? '⚠ ' : '✓ '}{msg.text}
     </p>
   );

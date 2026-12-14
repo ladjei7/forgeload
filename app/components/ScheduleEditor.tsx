@@ -41,16 +41,21 @@ export default function ScheduleEditor({ planId, days }: { planId: string; days:
   }
 
   if (!saved) return null;
+  const summary = saved.mode === 'weekly' ? `Weekly: ${saved.slots.map(sl => WEEKDAYS[sl.weekday].slice(0, 3)).join(', ') || 'no days'}` : 'Rotation';
+  // UX-08: a disclosure of its own, so the workout's exercises stay at the top of the page.
   return (
-    <section className={`${ui.card} mt-4`} aria-label="Schedule">
-      <h2 className={ui.h2}>Schedule</h2>
+    <details className={`${ui.card} group mt-4`} aria-label="Schedule">
+      <summary className="flex min-h-11 cursor-pointer list-none flex-wrap items-center justify-between gap-x-3 [&::-webkit-details-marker]:hidden">
+        <h2 className={ui.h2}>Schedule</h2>
+        <span className="text-sm text-fl-tx2">{summary} <span aria-hidden="true" className="inline-block transition-transform group-open:rotate-180">▾</span></span>
+      </summary>
       <div className="mt-3 space-y-2" role="radiogroup" aria-label="How this plan follows your week">
         {([
           ['rotation', 'Rotation (recommended)', 'Do the next workout whenever you train. Missing a day never puts you behind.'],
           ['weekly', 'Weekly schedule', "Pick your training days. Home shows what's planned and asks once if you miss one."],
         ] as const).map(([id, title, sub]) => (
           <button key={id} role="radio" aria-checked={mode === id} onClick={() => { setMode(id); setMsg(null); if (id === 'weekly' && valid.length === 0) setSlots(suggestSchedule(days.map(d => d.id)).slots); }}
-            className={`w-full rounded-xl border p-3 text-left ${mode === id ? 'border-fl-acc bg-fl-tint' : 'border-fl-line bg-fl-s2'}`}>
+            className={`w-full break-words rounded-xl border p-3 text-left ${mode === id ? 'border-fl-acc bg-fl-tint' : 'border-fl-line bg-fl-s2'}`}>
             <span className="block font-semibold">{title}</span>
             <span className="block text-sm text-fl-tx2">{sub}</span>
           </button>
@@ -61,9 +66,9 @@ export default function ScheduleEditor({ planId, days }: { planId: string; days:
         <div className="mt-4">
           <div className="divide-y divide-fl-line">
             {WEEKDAYS.map((w, i) => (
-              <label key={w} className="flex items-center justify-between gap-3 py-2">
+              <label key={w} className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 py-2">
                 <span className="w-24 shrink-0 text-sm font-semibold">{w}</span>
-                <select value={dayFor(i)} onChange={e => { setDay(i, e.target.value); setMsg(null); }} className={`${ui.input} h-11`} aria-label={`${w} workout`}>
+                <select value={dayFor(i)} onChange={e => { setDay(i, e.target.value); setMsg(null); }} className={`${ui.input} h-11 min-w-0 flex-1 basis-40`} aria-label={`${w} workout`}>
                   <option value="">Rest</option>
                   {days.map(d => <option key={d.id} value={d.id}>{d.day_name}</option>)}
                 </select>
@@ -76,6 +81,6 @@ export default function ScheduleEditor({ planId, days }: { planId: string; days:
 
       {changed && <button onClick={save} disabled={busy} className={`${ui.secondary} mt-3`}>{busy ? 'Saving...' : 'Save schedule'}</button>}
       {msg && <div className="mt-3"><Notice msg={msg} /></div>}
-    </section>
+    </details>
   );
 }

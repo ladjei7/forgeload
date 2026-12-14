@@ -22,8 +22,8 @@ export default function BottomNav() {
     <nav aria-label="Main" className="fixed inset-x-3 bottom-0 z-[100] mx-auto mb-[calc(10px+env(safe-area-inset-bottom))] max-w-xl flex h-16 items-center justify-around rounded-[20px] border border-fl-line bg-fl-s1 p-1.5">
       {TABS.map(t => (
         <Link key={t.href} href={t.href} aria-current={on(t.href) ? 'page' : undefined}
-          className={`flex min-h-[52px] flex-1 flex-col items-center justify-center gap-0.5 rounded-[14px] text-[11px] no-underline ${on(t.href) ? 'font-bold text-fl-tx' : 'text-fl-tx2'}`}>
-          <span className={`flex h-[26px] w-11 items-center justify-center rounded-[13px] ${t.href === '/log' ? (on(t.href) ? 'bg-fl-acc text-fl-on-acc' : 'bg-fl-tint text-fl-acc') : on(t.href) ? 'bg-fl-s2' : ''}`}><Icon d={t.d} /></span>
+          className={`flex min-h-[52px] min-w-0 flex-1 flex-col items-center justify-center gap-0.5 rounded-[14px] text-[11px] no-underline ${on(t.href) ? 'font-bold text-fl-tx' : 'text-fl-tx2'}`}>
+          <span className={`flex h-[26px] w-full max-w-11 items-center justify-center rounded-[13px] ${t.href === '/log' ? (on(t.href) ? 'bg-fl-acc text-fl-on-acc' : 'bg-fl-tint text-fl-acc') : on(t.href) ? 'bg-fl-s2' : ''}`}><Icon d={t.d} /></span>
           {t.label}
         </Link>
       ))}

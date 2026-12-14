@@ -33,6 +33,7 @@ export default function PlanPage() {
   const [exercises, setExercises] = useState<PlanEx[]>([]);
   const [exFor, setExFor] = useState(''); // the workout `exercises` belongs to
   const [planName, setPlanName] = useState('');
+  const [newOpen, setNewOpen] = useState(false); // UX-08: "New plan" opens its form at the top
   const [dayName, setDayName] = useState('');
   const [exerciseName, setExerciseName] = useState('');
   const [exerciseId, setExerciseId] = useState('');
@@ -126,7 +127,7 @@ export default function PlanPage() {
     setPending('');
     if ('error' in res) return setMessage('Error: ' + res.error); // a retry reuses the same request
     requests.current.done(sig);
-    setPlanName(''); showNewPlan(res.planId, name, first);
+    setPlanName(''); setNewOpen(false); showNewPlan(res.planId, name, first);
     setMessage(first ? 'Plan created: ' + name : `Plan created: ${name}. Your current plan is unchanged until you tap "Make this my current plan".`);
   }
   async function addDay() {
@@ -237,7 +238,11 @@ export default function PlanPage() {
     const did = dayId, row = editId;
     const { error } = await supabase.from('plan_exercises').update({ target_sets: rx.sets, rep_min: rx.repMin, rep_max: rx.repMax }).eq('id', row);
     if (error) return setMessage('Error: ' + error.message);
-    if (dayRef.current === did) { setEditId(''); await loadExercises(did); }
+    if (dayRef.current === did) {
+      setEditId(''); await loadExercises(did);
+      // UX-08: back to the row that was edited, not the top of the page.
+      requestAnimationFrame(() => document.getElementById(`row-${row}`)?.focus());
+    }
   }
   // Replace keeps the row's sets and reps. Past workouts keep the exercise they were logged with, so history is never rewritten.
   async function replaceExercise(ex: PlanEx) {
@@ -305,7 +310,7 @@ export default function PlanPage() {
   const locked = !!pending;
   const fieldset = 'm-0 min-w-0 border-0 p-0';
   const numberFields = (vals: [string, string, (v: string) => void][]) => (
-    <div className="grid grid-cols-3 gap-2">
+    <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,6.5rem),1fr))] gap-2">
       {vals.map(([label, value, set]) => (
         <label key={label} className="min-w-0">
           <span className={ui.label}>{label}</span>
@@ -317,7 +322,24 @@ export default function PlanPage() {
 
   return (
     <main className={ui.main}>
-      <h1 className={ui.h1}>Your plan</h1>
+      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+        <h1 className={ui.h1}>Your plan</h1>
+        {/* Offered once the plan list has loaded, so a slow or failed read never looks like "no plan yet" (FL-17). */}
+        {(plansState === 'ready' || plans.length > 0) && <button onClick={() => setNewOpen(v => !v)} aria-expanded={newOpen} aria-controls="new-plan" disabled={locked} className="h-11 rounded-xl bg-fl-s2 px-4 text-sm font-semibold disabled:opacity-60">+ New plan</button>}
+      </div>
+      {newOpen && (plansState === 'ready' || plans.length > 0) && (
+        <section id="new-plan" className={`${ui.card} mt-3`} aria-label="New plan">
+          <h2 className={ui.h2}>New plan</h2>
+          <p className={`${ui.sub} mt-1`}>Start empty and add workouts, or pick a template under &quot;Change your plan&quot;.</p>
+          <div className="mt-3 flex flex-wrap gap-2">
+            <label className="min-w-0 flex-1 basis-48">
+              <span className="sr-only">New plan name</span>
+              <input className={ui.input} placeholder="Plan name, e.g. My split" value={planName} onChange={e => setPlanName(e.target.value)} />
+            </label>
+            <button onClick={createPlan} disabled={locked} className={ui.secondaryInline}>{pending === 'plan' ? 'Creating...' : 'Create'}</button>
+          </div>
+        </section>
+      )}
 
       {plansState === 'loading' && plans.length === 0 ? (
         <p className={`${ui.sub} mt-5`}>Loading your plans...</p>
@@ -342,10 +364,10 @@ export default function PlanPage() {
               </label>
             ) : <p className="text-fl-tx2">{plan?.name}</p>}
             {plans.length > 1 && planId && (planId === currentId
-              ? <p className="mt-2 flex items-center gap-1.5 text-sm text-fl-tx2"><Icon name="check" size={16} className="text-fl-ok" /> This is your current plan. Home and Log follow it.</p>
+              ? <p className="mt-2 flex items-center gap-1.5 text-sm text-fl-tx2"><Icon name="check" size={16} className="text-fl-ok-text" /> This is your current plan. Home and Train follow it.</p>
               : <button onClick={makeCurrent} disabled={locked} className={`${ui.secondary} mt-3`}>{pending === 'current' ? 'Saving...' : 'Make this my current plan'}</button>)}
             {planId && (
-              <div className="-ml-2 mt-1 flex gap-1">
+              <div className="-ml-2 mt-1 flex flex-wrap gap-1">
                 <button disabled={locked} onClick={() => setRenaming({ kind: 'plan', value: plan?.name ?? '' })} className={ui.textBtn}>Rename plan</button>
                 <button disabled={locked} onClick={() => removePlan(planId)} className={ui.dangerText}>Delete plan</button>
               </div>
@@ -382,9 +404,10 @@ export default function PlanPage() {
           {day && (
             <section className={`${ui.card} mt-4`} aria-busy={!exReady || locked}>
               <fieldset className={fieldset} disabled={!exReady || locked}>
-              <div className="flex items-center justify-between gap-2">
-                <h2 className="text-xl font-bold">{day.day_name}</h2>
-                <div className="-mr-2 flex">
+              {/* UX-04: the actions wrap under a long name instead of running off the screen. */}
+              <div className="flex flex-wrap items-center justify-between gap-x-2">
+                <h2 className="min-w-0 break-words text-xl font-bold">{day.day_name}</h2>
+                <div className="ml-auto flex flex-wrap justify-end">
                   <button onClick={() => setRenaming({ kind: 'day', value: day.day_name })} className={ui.textBtn}>Rename</button>
                   <button onClick={() => removeDay(dayId)} className={ui.dangerText}>Remove</button>
                 </div>
@@ -405,7 +428,7 @@ export default function PlanPage() {
               <ul className="mt-2 divide-y divide-fl-line">
                 {exercises.map((ex) => (
                   <li key={ex.id} className="py-3">
-                    <button onClick={() => (editId === ex.id ? setEditId('') : startEdit(ex))} aria-expanded={editId === ex.id}
+                    <button id={`row-${ex.id}`} onClick={() => (editId === ex.id ? setEditId('') : startEdit(ex))} aria-expanded={editId === ex.id}
                       className="flex w-full items-center gap-3 py-1 text-left">
                       <span className="min-w-0 flex-1">
                         <span className="block font-semibold">{ex.exercise_name}</span>
@@ -423,8 +446,8 @@ export default function PlanPage() {
                         </div>
                         {repFor === ex.id ? (
                           <div className="pt-2">
-                            <p className="mb-2 text-sm text-fl-tx2">Replace {ex.exercise_name} with:</p>
-                            <ExercisePicker value={repName} onChange={setRepName} onPick={x => setRepId(x?.id ?? '')} />
+                            <p className="mb-2 text-sm text-fl-tx2">Replace {ex.exercise_name} in {day.day_name} with:</p>
+                            <ExercisePicker label={`Search exercises to replace ${ex.exercise_name} in ${day.day_name}`} value={repName} onChange={setRepName} onPick={x => setRepId(x?.id ?? '')} />
                             <div className="flex gap-2">
                               <button onClick={() => replaceExercise(ex)} className={ui.primary}>Replace</button>
                               <button onClick={() => { setRepFor(''); setRepName(''); setRepId(''); }} className={ui.secondary}>Cancel</button>
@@ -442,12 +465,13 @@ export default function PlanPage() {
               {!exReady && <p className={`${ui.sub} py-2`}>Loading exercises...</p>}
               {exReady && exercises.length === 0 && <p className={`${ui.sub} py-2`}>No exercises yet.</p>}
 
-              <div className="mt-4 space-y-2 border-t border-fl-line pt-4">
-                <h3 className="font-semibold">Add an exercise</h3>
-                <ExercisePicker value={exerciseName} onChange={setExerciseName} onPick={ex => setExerciseId(ex?.id ?? '')} />
+              {/* UX-08: one search at a time. While a Replace is open, adding is put away. */}
+              {!repFor && <div className="mt-4 space-y-2 border-t border-fl-line pt-4">
+                <h3 className="font-semibold">Add an exercise to {day.day_name}</h3>
+                <ExercisePicker label={`Search exercises to add to ${day.day_name}`} value={exerciseName} onChange={setExerciseName} onPick={ex => setExerciseId(ex?.id ?? '')} />
                 {numberFields([['Sets', sets, setSets], ['Min reps', repMin, setRepMin], ['Max reps', repMax, setRepMax]])}
                 <button onClick={addExercise} className={ui.primary}>{pending === 'exercise' ? 'Adding...' : 'Add exercise'}</button>
-              </div>
+              </div>}
               </fieldset>
             </section>
           )}
@@ -456,8 +480,11 @@ export default function PlanPage() {
         </>
       )}
 
-      {/* Changing plans: less frequent, so it sits below the plan itself */}
-      <h2 className="mb-3 mt-8 text-sm font-semibold uppercase tracking-wide text-fl-tx2">Change your plan</h2>
+      {/* Changing plans: less frequent, so it sits below the plan itself, folded away (UX-08). */}
+      <details className="group mt-8" open={plans.length === 0}>
+      <summary className="mb-3 flex min-h-11 cursor-pointer list-none items-center justify-between text-sm font-semibold uppercase tracking-wide text-fl-tx2 [&::-webkit-details-marker]:hidden">
+        <h2>Change your plan</h2><span aria-hidden="true" className="transition-transform group-open:rotate-180">▾</span>
+      </summary>
       <div className="space-y-4">
         {currentId && (
           <section className={ui.card}>
@@ -481,21 +508,11 @@ export default function PlanPage() {
           <button onClick={applyTemplate} disabled={locked} className={ui.secondary}>{pending === 'template' ? 'Adding...' : 'Add this template'}</button>
         </section>
 
-        <section className={ui.card}>
-          <h3 className={ui.h2}>Build a plan from scratch</h3>
-          <div className="mt-3 flex gap-2">
-            <label className="min-w-0 flex-1">
-              <span className="sr-only">New plan name</span>
-              <input className={ui.input} placeholder="Plan name, e.g. My split" value={planName} onChange={e => setPlanName(e.target.value)} />
-            </label>
-            <button onClick={createPlan} disabled={locked} className={ui.secondaryInline}>{pending === 'plan' ? 'Creating...' : 'Create'}</button>
-          </div>
-        </section>
-
-        <Link href="/library" className="flex h-12 items-center justify-center gap-1.5 font-semibold text-fl-acc">
-          Browse the exercise library <Icon name="arrowRight" size={18} />
-        </Link>
       </div>
+      </details>
+      <Link href="/library?from=plan" className="mt-2 flex h-12 items-center justify-center gap-1.5 font-semibold text-fl-acc">
+        Browse the exercise library <Icon name="arrowRight" size={18} />
+      </Link>
 
       {(undo || msg) && (
         <div className="fixed inset-x-4 bottom-[calc(88px+env(safe-area-inset-bottom))] z-[90] mx-auto max-w-xl space-y-2">

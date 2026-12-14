@@ -12,7 +12,7 @@ import { getUnit } from './lib/units';
 import SwapSuggestionCard from './components/SwapSuggestionCard';
 import { loadLiveHistory } from './lib/historyQuery';
 import { storedPlanId } from './lib/currentPlan';
-import { summarize, compactTarget, compactLast, weekDots, todayIndex, estimateMinutes, rotationPosition, type ExSummary, type HistEntry, type PlanExLite } from './lib/homeSummary';
+import { summarize, compactTarget, compactLast, weekDots, weekStart, todayIndex, estimateMinutes, rotationPosition, type ExSummary, type HistEntry, type PlanExLite } from './lib/homeSummary';
 import { buildProfile, type ExerciseSettings } from './lib/engine';
 import { exerciseKey } from './lib/engine/fromDb';
 
@@ -28,7 +28,9 @@ type Home = {
   total: number;
   recent: Recent[];
   /** Weekly schedule state (rotation mode: pick.why === 'rotation' and no prompt). */
-  sched: { planId: string; today: string; pick: NextPick; prompt: HomePrompt; names: Record<string, string> } | null;
+  sched: { planId: string; today: string; pick: NextPick; prompt: HomePrompt; names: Record<string, string>; weekly: boolean; days: string[] } | null;
+  /** This week (Monday to Sunday, local time): finished workouts, and the days they were on (UX-07). */
+  week: { workouts: number; days: number };
 };
 
 const one = <T,>(x: T | T[] | null | undefined): T | null => (Array.isArray(x) ? x[0] ?? null : x ?? null);
@@ -50,7 +52,7 @@ export default function HomePage() {
       try {
         const { data: plans } = await supabase.from('workout_plans').select('id, name, is_active').order('created_at');
         const planList = (plans ?? []) as { id: string; name: string; is_active: boolean | null }[];
-        const h: Home = { planCount: planList.length, planName: '', active: null, next: null, emptyPlan: false, weekCount: 0, total: 0, recent: [], dots: Array(7).fill(false), sched: null };
+        const h: Home = { planCount: planList.length, planName: '', active: null, next: null, emptyPlan: false, weekCount: 0, total: 0, recent: [], dots: Array(7).fill(false), sched: null, week: { workouts: 0, days: 0 } };
 
         // An unfinished workout always comes first.
         const { data: act } = await supabase
@@ -86,7 +88,9 @@ export default function HomePage() {
               const pick = chooseNext({ ...st, today, rotationNext: nextId });
               if (pick.dayId && byDay.has(pick.dayId)) nextId = pick.dayId;
               const prompt = homePrompt({ ...st, today, activeSessionId: h.active ? 'active' : null, promptedKeys: [] });
-              h.sched = { planId: plan.id, today, pick, prompt, names: Object.fromEntries(dayList.map(d => [d.id, d.day_name])) };
+              const WD = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+              h.sched = { planId: plan.id, today, pick, prompt, names: Object.fromEntries(dayList.map(d => [d.id, d.day_name])),
+                weekly: st.sch.mode === 'weekly', days: [...new Set(st.sch.slots.map(sl => sl.weekday))].sort((a, b) => a - b).map(w => WD[w]) };
             } catch { /* the rotation still works without the schedule */ }
             const next = dayList.find(d => d.id === nextId);
             if (next && byDay.has(next.id)) {
@@ -117,7 +121,11 @@ export default function HomePage() {
         const weekAgo = new Date(Date.now() - 7 * 24 * 3600 * 1000).toISOString();
         const { data: wk } = await supabase.from('workout_sessions').select('completed_at, exercise_logs!inner(exercise_sets!inner(id))')
           .not('completed_at', 'is', null).gte('completed_at', new Date(Date.now() - 8 * 24 * 3600 * 1000).toISOString());
-        h.dots = weekDots(((wk ?? []) as { completed_at: string }[]).map(r => r.completed_at), new Date());
+        const done = ((wk ?? []) as { completed_at: string }[]).map(r => r.completed_at);
+        h.dots = weekDots(done, new Date());
+        // Workouts are sessions, not days: two on one day count as two (UX-07). Same local-time week as the dots.
+        const ws = +weekStart(new Date());
+        h.week = { workouts: done.filter(iso => { const t = new Date(iso); return +new Date(t.getFullYear(), t.getMonth(), t.getDate()) >= ws; }).length, days: h.dots.filter(Boolean).length };
         const [{ count: total }, { count: week }, { data: rec }] = await Promise.all([
           supabase.from('workout_sessions').select('id, exercise_logs!inner(exercise_sets!inner(id))', { count: 'exact', head: true }).not('completed_at', 'is', null),
           supabase.from('workout_sessions').select('id, exercise_logs!inner(exercise_sets!inner(id))', { count: 'exact', head: true }).not('completed_at', 'is', null).gte('completed_at', weekAgo),
@@ -143,10 +151,10 @@ export default function HomePage() {
 
   return (
     <main className="mx-auto max-w-xl px-4 pb-8 pt-6 text-fl-tx">
-      <div className="mb-5 flex items-center gap-3">
+      <div className="mb-5 flex flex-wrap items-center gap-3">
         <Image src="/brand/forgeload-symbol-1024.png" alt="" width={44} height={32} className="fl-logo-dark h-8 w-auto" priority />
         <Image src="/brand/forgeload-symbol-light-1024.png" alt="" width={44} height={32} className="fl-logo-light h-8 w-auto" />
-        <div>
+        <div className="min-w-0">
           <h1 className="text-2xl font-bold leading-none tracking-tight">Forgeload</h1>
           <p className="mt-1 text-xs text-fl-tx2">Plan. Log. Overload.</p>
         </div>
@@ -199,17 +207,18 @@ export default function HomePage() {
                 })()}
               </p>
               {/* Start sits right under the title: no scrolling past the list to begin. */}
-              <Link href="/log" className={primary}>{data.sched?.pick.why === 'rest' ? 'Train anyway' : 'Start workout'}</Link>
-              <p className="mt-2 text-center text-xs text-fl-tx2">You can pick a different workout on the next screen.</p>
+              {/* UX-15: this opens Train's preview, where the workout actually starts. */}
+              <Link href="/log" className={primary}>{data.sched?.pick.why === 'rest' ? 'Review & train anyway' : 'Review & start'}</Link>
+              <p className="mt-2 text-center text-xs text-fl-tx2">Next you can check the exercises, pick a different workout or a deload, then start.</p>
               {data.next.histFailed && <p role="alert" className="mt-3 rounded-xl bg-fl-s2 p-3 text-sm text-fl-bad">⚠ Your past workouts didn&apos;t load, so targets aren&apos;t shown. Pull down or reload to try again.</p>}
               <ul id="up-next-list" className="mt-3 divide-y divide-fl-line">
                 {data.next.exercises.slice(0, showAllEx ? undefined : 3).map((e, i) => (
-                  <li key={`${i}-${e.name}`} className="flex items-baseline justify-between gap-3 py-2.5">
+                  <li key={`${i}-${e.name}`} className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 py-2.5">
                     <div className="min-w-0">
                       <div className="font-semibold leading-snug">{e.name}</div>
                       <div className="text-xs text-fl-tx2">{e.sets} {e.sets === 1 ? 'set' : 'sets'} · {e.repMin}-{e.repMax} {e.target.measure === 'seconds' ? 's' : 'reps'}</div>
                     </div>
-                    <div className="shrink-0 text-right text-sm tabular-nums">
+                    <div className="ml-auto text-right text-sm tabular-nums">
                       {e.lastShown ? (
                         <>
                           <div className="text-fl-tx2">Last {compactLast(e.lastShown, e.target)}</div>
@@ -240,19 +249,25 @@ export default function HomePage() {
 
           {data.total > 0 && (
             <section className={card} aria-label="This week">
-              <div className="mb-3 flex items-baseline justify-between">
+              <div className="mb-3 flex flex-wrap items-baseline justify-between gap-x-3">
                 <h2 className="text-lg font-bold">This week</h2>
-                <span className="text-sm text-fl-tx2">{data.dots.filter(Boolean).length} {data.dots.filter(Boolean).length === 1 ? 'workout' : 'workouts'}</span>
+                {/* UX-07: workouts are counted as workouts; the dots are training days. */}
+                <span className="text-sm text-fl-tx2">{data.week.workouts} {data.week.workouts === 1 ? 'workout' : 'workouts'}{data.week.days !== data.week.workouts ? ` on ${data.week.days} ${data.week.days === 1 ? 'day' : 'days'}` : ''}</span>
               </div>
-              <div className="flex justify-between">
+              <div className="grid grid-cols-7 gap-1">
                 {['M', 'T', 'W', 'T', 'F', 'S', 'S'].map((l, i) => (
-                  <div key={i} className="flex flex-col items-center gap-1.5" aria-label={`${['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'][i]}: ${data.dots[i] ? 'workout done' : i === todayIndex(new Date()) ? 'today' : 'no workout'}`}>
-                    <span className={`flex h-9 w-9 items-center justify-center rounded-full text-sm font-bold ${data.dots[i] ? 'bg-fl-ok text-fl-on-ok' : i === todayIndex(new Date()) ? 'border-2 border-fl-field text-fl-tx' : 'border border-fl-line text-fl-tx2'}`}>{data.dots[i] ? '✓' : ''}</span>
+                  <div key={i} className="flex min-w-0 flex-col items-center gap-1.5" aria-label={`${['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'][i]}: ${data.dots[i] ? 'trained' : i === todayIndex(new Date()) ? 'today' : 'no workout'}`}>
+                    <span className={`flex aspect-square w-full max-w-9 items-center justify-center rounded-full text-sm font-bold ${data.dots[i] ? 'bg-fl-ok text-fl-on-ok' : i === todayIndex(new Date()) ? 'border-2 border-fl-field text-fl-tx' : 'border border-fl-line text-fl-tx2'}`}>{data.dots[i] ? '✓' : ''}</span>
                     <span className="text-xs text-fl-tx2">{l}</span>
                   </div>
                 ))}
               </div>
-              <p className="mt-3 text-xs text-fl-tx2">Your plan follows a rotation, not the calendar: a missed day never skips a workout. {data.total} {data.total === 1 ? 'workout' : 'workouts'} logged in total.</p>
+              {/* UX-06: the same schedule as the card above. */}
+              <p className="mt-3 text-xs text-fl-tx2">
+                {data.sched?.weekly
+                  ? `You train on a weekly schedule${data.sched.days.length ? ` (${data.sched.days.join(', ')})` : ''}. If you miss a planned day, Home asks once what to do; nothing is skipped unless you say so.`
+                  : 'Your plan follows a rotation, not the calendar: a missed day never skips a workout.'}
+                {' '}{data.total} {data.total === 1 ? 'workout' : 'workouts'} logged in total.</p>
             </section>
           )}
 
@@ -260,7 +275,7 @@ export default function HomePage() {
             <section className={card}>
               <div className="mb-3 flex items-center justify-between">
                 <h2 className="text-lg font-bold">Recent workouts</h2>
-                <Link href="/history" className="text-sm text-fl-tx2 underline underline-offset-2">See all</Link>
+                <Link href="/history?from=home" className="text-sm text-fl-tx2 underline underline-offset-2">See all</Link>
               </div>
               <ul className="space-y-2">
                 {data.recent.map(r => (
@@ -273,7 +288,7 @@ export default function HomePage() {
             </section>
           )}
 
-          <Link href="/library" className="block text-center text-sm text-fl-tx2 underline-offset-2 hover:underline">Browse the exercise library</Link>
+          <Link href="/library?from=home" className="block text-center text-sm text-fl-tx2 underline-offset-2 hover:underline">Browse the exercise library</Link>
 
           <section className={`${card} flex items-center justify-between gap-3`}>
             <div className="min-w-0">

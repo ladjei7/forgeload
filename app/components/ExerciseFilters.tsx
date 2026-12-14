@@ -40,10 +40,13 @@ export default function ExerciseFilters({
     <div className="mb-3 flex gap-2">
       <select aria-label="Filter by muscle" value={muscle} onChange={e => onMuscle(e.target.value)} className={sel(!!muscle)}>
         <option value="">All muscles</option>
+        {/* A filter restored from earlier (UX-16) stays visible even before the options load. */}
+        {muscle && !muscles.some(f => f.value === muscle) && <option value={muscle}>{muscle}</option>}
         {muscles.map(f => <option key={f.value} value={f.value}>{f.value} ({f.n})</option>)}
       </select>
       <select aria-label="Filter by equipment" value={equip} onChange={e => onEquip(e.target.value)} className={sel(!!equip)}>
         <option value="">All equipment</option>
+        {equip && !equipment.some(f => f.value === equip) && <option value={equip}>{equip}</option>}
         {equipment.map(f => <option key={f.value} value={f.value}>{f.value} ({f.n})</option>)}
       </select>
     </div>

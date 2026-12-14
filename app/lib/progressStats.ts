@@ -1,4 +1,4 @@
-import { show, type Unit } from './units.ts';
+import { show, label as unitLabel, type Unit } from './units.ts';
 import { workingWeight } from './progression.ts';
 import { strength, measureOf, bestOf, better, chartValue, countsForRecords, setText, gainText, type MeasureKind, type MSet } from './measure.ts';
 
@@ -124,17 +124,73 @@ export function setLabel(p: { weight: number; reps: number }, unit: Unit = 'lb',
 export function improvement(l: LiftProgress, unit: Unit = 'lb'): string | null {
   const real = l.points.filter(p => !p.deload);
   if (real.length < 2) return null;
-  const workUp = l.kind === 'load' ? show(Math.max(...real.map(p => p.workWeight)), unit) - show(real[0].workWeight, unit) : 0;
-  return gainText(l.kind, l.first, l.best, unit, workUp);
+  if (l.kind !== 'load') return gainText(l.kind, l.first, l.best, unit);
+  // UX-11: say what changed, so the badge adds up with the "First … · Best …" beside it. A step up in working weight
+  // that the best set doesn't show is named as such (its own baseline), never passed off as the best set.
+  const u = unitLabel(unit), r1 = (n: number) => Math.round(n * 10) / 10;
+  const dW = r1(show(l.best.weight, unit) - show(l.first.weight, unit));
+  const work = workingChange(l, unit);
+  if (better(l.kind, l.best, l.first)) {
+    if (dW > 0) return `Best set +${dW} ${u}`;
+    if (l.best.weight === l.first.weight) return `Best set +${l.best.reps - l.first.reps} reps`;
+    return 'Best set: more reps';
+  }
+  return work ? `Working weight +${r1(work.to - work.from)} ${u}` : null;
+}
+
+/**
+ * External loads: the working weight (most sets) at the first workout and the heaviest since, when it rose more than
+ * the best set's weight did, so the row can show it with its own numbers (UX-11). Null otherwise.
+ */
+export function workingChange(l: LiftProgress, unit: Unit = 'lb'): { from: number; to: number } | null {
+  if (l.kind !== 'load') return null;
+  const real = l.points.filter(p => !p.deload);
+  if (real.length < 2) return null;
+  const from = show(real[0].workWeight, unit), to = show(Math.max(...real.map(p => p.workWeight)), unit);
+  const bestUp = show(l.best.weight, unit) - show(l.first.weight, unit);
+  return to - from > Math.max(0, bestUp) ? { from, to } : null;
+}
+
+/** What kind of record a lift's records are (UX-11), so "Record" never leaves you guessing what was beaten. */
+export function recordName(kind: MeasureKind): string {
+  switch (kind) {
+    case 'load': return 'Strength record';
+    case 'bodyweight': return 'Rep record';
+    case 'added': return 'Added-weight record';
+    case 'assisted': return 'Least-assistance record';
+    case 'time': return 'Longest hold';
+    case 'loaded_time': return 'Hold record';
+  }
+}
+export function recordMeaning(kind: MeasureKind): string {
+  switch (kind) {
+    case 'load': return 'the best mix of weight and reps so far (an estimate of your one-rep strength)';
+    case 'bodyweight': return 'the most reps so far';
+    case 'added': return 'the most weight added so far (then reps)';
+    case 'assisted': return 'the least assistance so far (then reps)';
+    case 'time': return 'the longest hold so far';
+    case 'loaded_time': return 'the heaviest hold so far (then seconds)';
+  }
+}
+
+/** A workout's date, with the time added when another workout of the same lift was on the same day (UX-11). */
+export function dateLabel(p: { date: Date }, all: { date: Date }[]): string {
+  const day = p.date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+  const same = all.filter(q => q.date.toDateString() === p.date.toDateString()).length > 1;
+  return same ? `${day}, ${p.date.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}` : day;
 }
 
 /** One plain sentence for the top of Progress. */
 export function headline(lifts: LiftProgress[], s: Summary): string {
   if (s.workouts === 0) return '';
   if (s.workouts === 1) return 'Your first workout is in. These are your starting numbers: beat any of them next time and it counts as a record.';
+  // UX-11: say how many lifts can be compared at all, out of how many are shown.
   const tracked = lifts.filter(l => l.points.filter(p => !p.deload).length > 1);
   const up = tracked.filter(l => improvement(l) !== null).length; // a weight increase counts as stronger
-  if (!tracked.length) return `${s.workouts} workouts done. Repeat an exercise and you'll see it improve here.`;
-  if (!up) return `${s.workouts} workouts done. Records come from beating your best set, one rep or one small jump at a time.`;
-  return `You're stronger on ${up} of ${tracked.length} ${tracked.length === 1 ? 'lift' : 'lifts'} since you started.`;
+  const of = `${tracked.length} of your ${lifts.length} ${lifts.length === 1 ? 'lift' : 'lifts'}`;
+  const have = tracked.length === 1 ? 'has' : 'have';
+  if (!tracked.length) return `${s.workouts} workouts done. None of your ${lifts.length} ${lifts.length === 1 ? 'lift has' : 'lifts have'} a second workout yet: repeat one and you'll see how it compares.`;
+  if (!up) return `${of} ${have} more than one workout to compare. Not better than the first time yet: records come from beating your best set, one rep or one small jump at a time.`;
+  if (up === tracked.length) return `${of} ${have} more than one workout to compare, and ${tracked.length === 1 ? "it's" : tracked.length === 2 ? 'both are' : `all ${tracked.length} are`} better than the first time.`;
+  return `${of} ${have} more than one workout to compare; ${up} of them ${up === 1 ? 'is' : 'are'} better than the first time.`;
 }

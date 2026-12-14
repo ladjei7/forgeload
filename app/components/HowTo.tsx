@@ -42,23 +42,31 @@ export default function HowTo({ name, exerciseId, info, compact }: { name: strin
     }
   }
 
-  const steps = parseSteps(data?.instructions);
-  const cues = cuesFor(name);
   return (
     <div className="mt-1">
       <button type="button" onClick={toggle} aria-expanded={open}
         className={`inline-flex items-center gap-1 text-sm font-semibold text-fl-acc underline-offset-2 hover:underline ${compact ? 'h-8' : 'h-9'}`}>
         <span aria-hidden="true">{open ? '▾' : '▸'}</span> How to do it
       </button>
-      {open && (
-        <div className="mb-2 mt-1 rounded-xl bg-fl-s2 p-3 text-sm leading-relaxed">
+      {open && <div className="mb-2 mt-1"><Guidance name={name} info={data} state={state} /></div>}
+    </div>
+  );
+}
+
+/**
+ * The written guidance for one exercise, the same wherever it is shown (Train, Plan and Library, UX-05): what it works
+ * and uses, then set up, each rep and what to watch for. Written library steps when there are any, otherwise
+ * Forgeload's own cues, otherwise an honest note. The video link is labelled as the YouTube search it is.
+ */
+export function Guidance({ name, info, state = 'idle' }: { name: string; info: HowToInfo | null | undefined; state?: 'idle' | 'loading' | 'error' }) {
+  const data = info;
+  const steps = parseSteps(data?.instructions);
+  const cues = cuesFor(name);
+  return (
+        <div className="rounded-xl bg-fl-s2 p-3 text-sm leading-relaxed">
           {(data?.muscle || data?.equipment) && (
             <div className="mb-2 text-xs text-fl-tx2">{[data?.muscle && `Works: ${data.muscle}`, data?.equipment && `Uses: ${data.equipment}`].filter(Boolean).join(' · ')}</div>
           )}
-          <a href={videoSearchUrl(name)} target="_blank" rel="noopener noreferrer"
-            className="mb-3 inline-flex h-10 items-center rounded-xl border border-fl-field px-3 font-semibold text-fl-acc">
-            Watch a video <span aria-hidden="true" className="ml-1">↗</span><span className="sr-only"> (opens YouTube in a new tab)</span>
-          </a>
           {state === 'loading' && <p className="text-fl-tx2">Loading…</p>}
           {state === 'error' && !cues && <p className="text-fl-tx2">Couldn&apos;t load the steps. Check your connection and tap again, or use the video link.</p>}
           {steps.length > 0 && state === 'idle' && <ol className="list-decimal space-y-1 pl-5">{steps.map((s, i) => <li key={i}>{s}</li>)}</ol>}
@@ -74,10 +82,12 @@ export default function HowTo({ name, exerciseId, info, compact }: { name: strin
                 </div>
               ))}
             </div>
-          ) : state === 'idle' && <p className="text-fl-tx2">No written steps for this exercise yet. Use the video link, and start light.</p>)}
+          ) : state === 'idle' && <p className="text-fl-tx2">No written steps for this exercise yet. Search for a video below, and start light.</p>)}
+          <a href={videoSearchUrl(name)} target="_blank" rel="noopener noreferrer"
+            className="mt-3 inline-flex min-h-10 items-center rounded-xl border border-fl-field px-3 py-1 font-semibold text-fl-acc">
+            Search YouTube for videos <span aria-hidden="true" className="ml-1">↗</span><span className="sr-only"> (opens YouTube search results in a new tab; not checked by Forgeload)</span>
+          </a>
           <p className="mt-2 text-xs text-fl-tx2">Start light while you learn the movement: the lightest setting is fine for your first sets. If something hurts (not just effort), stop and swap the exercise.</p>
         </div>
-      )}
-    </div>
   );
 }

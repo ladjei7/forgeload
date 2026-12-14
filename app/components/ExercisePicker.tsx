@@ -15,20 +15,29 @@ const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 // Search runs in the database (search_exercises): abbreviations, aliases, typo tolerance,
 // ranking, filters, and a 50-result cap, so the app never downloads the whole catalog.
 export default function ExercisePicker({
-  value, onChange, onPick,
+  value, onChange, onPick, label = 'Search exercises',
 }: {
   value: string;
   onChange: (v: string) => void;
   onPick?: (ex: PickedExercise | null) => void;
+  /** What this search is for, e.g. "Search exercises to add to Upper A" (UX-08): two pickers never share a name. */
+  label?: string;
 }) {
   const [results, setResults] = useState<Result[]>([]);
+  // UX-09: which search the results answer. Until the current one settles, nothing old is shown or selectable,
+  // and no "add as custom" is offered (it could be a duplicate of a match that hasn't arrived yet).
+  const [resultsFor, setResultsFor] = useState('');
   const [favorites, setFavorites] = useState<Result[]>([]);
   const [recents, setRecents] = useState<Result[]>([]);
   const [open, setOpen] = useState(false);
   const [showFilters, setShowFilters] = useState(false);
   const [muscle, setMuscle] = useState('');
   const [equip, setEquip] = useState('');
+  // UX-09: a search that failed is never read as "no such exercise": it offers Retry, and no create
+  // (the lift may exist and just not have loaded). Create is only offered after a successful, empty search.
   const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const [addFailed, setAddFailed] = useState(false);
   const [saving, setSaving] = useState(false);
   const reqId = useRef(0);
   const showFiltersRef = useRef(false);
@@ -55,6 +64,8 @@ export default function ExercisePicker({
 
   const q = value.trim();
   const searching = q !== '' || muscle !== '' || equip !== '';
+  const searchKey = JSON.stringify([q, muscle, equip, attempt]);
+  const settled = resultsFor === searchKey;
 
   useEffect(() => {
     if (!searching) return;
@@ -62,12 +73,18 @@ export default function ExercisePicker({
     const t = setTimeout(async () => {
       const { data, error } = await supabase.rpc('search_exercises', { q, muscle: muscle || null, equip: equip || null, lim: 20 });
       if (mine !== reqId.current) return; // a newer search started; ignore this one
-      if (error) { setFailed(true); setResults([]); return; }
+      if (error) { setFailed(true); setResults([]); setResultsFor(JSON.stringify([q, muscle, equip, attempt])); return; }
       setFailed(false);
       setResults((data ?? []) as Result[]);
+      setResultsFor(JSON.stringify([q, muscle, equip, attempt]));
     }, 150);
     return () => clearTimeout(t);
-  }, [q, muscle, equip, searching]);
+  }, [q, muscle, equip, searching, attempt]);
+
+  function retry() {
+    setFailed(false); setResults([]); setAttempt(a => a + 1);
+    inputRef.current?.focus(); // the Retry button goes away; keep focus (and the open list) in the picker
+  }
 
   async function openList() {
     setOpen(true);
@@ -81,7 +98,7 @@ export default function ExercisePicker({
     setRecents((r.data ?? []) as Result[]);
   }
 
-  const shown = searching ? results : [];
+  const shown = searching && settled ? results : [];
   const exact = shown.some(r => norm(r.name) === norm(value));
 
   function choose(e: { id: string; name: string }) {
@@ -94,11 +111,12 @@ export default function ExercisePicker({
     setSaving(true);
     const { data: sess } = await supabase.auth.getSession();
     const uid = sess.session?.user.id;
-    if (!uid) { setSaving(false); setFailed(true); return; }
+    setAddFailed(false);
+    if (!uid) { setSaving(false); setAddFailed(true); return; }
     const { data, error } = await supabase
       .from('exercises').insert([{ user_id: uid, name, muscle_group: muscle || 'Other', equipment: equip || 'Other' }]).select('id').single();
     setSaving(false);
-    if (error || !data) { setFailed(true); return; }
+    if (error || !data) { setAddFailed(true); return; }
     onPick?.({ id: (data as { id: string }).id, name });
     setOpen(false);
   }
@@ -121,7 +139,7 @@ export default function ExercisePicker({
       <div className="flex gap-2">
         <input
           type="text"
-          aria-label="Search exercises"
+          aria-label={label}
           placeholder="Search exercises"
           value={value}
           onChange={e => { onChange(e.target.value); onPick?.(null); setOpen(true); }}
@@ -141,7 +159,7 @@ export default function ExercisePicker({
       </div>
       {open && (searching || showFilters || favorites.length > 0 || recents.length > 0) && (
         <div
-          ref={listRef} role="group" aria-label="Exercise results" onKeyDown={onListKey} onBlur={leaving}
+          ref={listRef} role="group" aria-label={`Exercise results: ${label.replace(/^Search exercises\s*/, '') || 'search'}`} aria-busy={searching && !settled} onKeyDown={onListKey} onBlur={leaving}
           onMouseDown={e => { if ((e.target as HTMLElement).tagName !== 'SELECT') e.preventDefault(); }}
           className="absolute inset-x-0 top-full z-50 mt-1 overflow-hidden rounded-xl border border-fl-line bg-fl-s2 shadow-lg"
         >
@@ -151,7 +169,13 @@ export default function ExercisePicker({
             </div>
           )}
           <div className="max-h-60 overflow-y-auto">
-            {failed && <div className="p-3 text-sm text-fl-bad">Search is unavailable right now. You can still add this as a custom exercise.</div>}
+            {searching && settled && failed && (
+              <div role="alert" className="p-3 text-sm">
+                <p className="text-fl-bad">Couldn&apos;t search exercises just now, so this isn&apos;t a sign the exercise is missing.</p>
+                <button type="button" data-result onClick={retry} className="mt-2 rounded-lg border border-fl-line bg-fl-s1 px-3 py-2 font-semibold text-fl-acc focus:outline-none focus:ring-2 focus:ring-fl-acc">Retry search</button>
+              </div>
+            )}
+            {addFailed && <div role="alert" className="p-3 text-sm text-fl-bad">Couldn&apos;t add it. Check your connection and try again.</div>}
             {!searching && <>{section('Favorites', favorites)}{section('Recent', recents)}</>}
             {searching && shown.map(e => (
               <button type="button" data-result key={e.id} onClick={() => choose(e)} className={row}>
@@ -159,15 +183,17 @@ export default function ExercisePicker({
                 <span className="block text-xs text-fl-tx2">{e.muscle_group} · {e.equipment}</span>
               </button>
             ))}
-            {searching && !failed && shown.length === 0 && (
+            {searching && !settled && <div role="status" className="p-3 text-sm text-fl-tx2">Searching…</div>}
+            {searching && settled && !failed && shown.length === 0 && (
               <div className="p-3 text-sm text-fl-tx2">
-                {muscle || equip ? 'No exercises match these filters. Try clearing one.' : 'No match yet.'}
+                {muscle || equip ? 'No exercises match these filters. Try clearing one.' : `No exercise called "${q}" yet.`}
               </div>
             )}
           </div>
-          {q && !exact && (
+          {q && settled && !failed && !exact && shown.length === 0 && (
             <button type="button" data-result onClick={addCustom} className="block w-full cursor-pointer border-t border-fl-line bg-fl-s1 p-3 text-left text-sm font-semibold text-fl-acc focus:outline-none focus:ring-2 focus:ring-fl-acc">
               {saving ? 'Adding...' : `+ Add "${q}" as a custom exercise`}
+              {!saving && <span className="block text-xs font-normal text-fl-tx2">Logged as weight × reps. For a timed hold or assisted lift, create it in Library.</span>}
             </button>
           )}
         </div>

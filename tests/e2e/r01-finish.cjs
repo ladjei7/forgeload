@@ -59,7 +59,8 @@ const finishBtn = p => p.getByRole('button', { name: /^(Finish|Saving…|Finishi
 async function summary(p) {
   const t = await p.locator('main').innerText().catch(() => '');
   if (!/Workout done/.test(t)) return null;
-  return { exercises: +(t.match(/EXERCISES\s*\n\s*(\d+)/i)?.[1] ?? NaN), sets: +(t.match(/SETS\s*\n\s*(\d+)/i)?.[1] ?? NaN), totalLifted: t.match(/Total lifted: ([\d,]+) lb/)?.[1] ?? null, totalUnavailable: /Total lifted unavailable/.test(t), mentions320: /\b320\b/.test(t), recordLines: [...t.matchAll(/^(.+?: .+?) \(best was (.+?)\)$/gm)].map(m => `${m[1]} | best was ${m[2]}`), records: (t.match(/New best|Personal best|record/gi) ?? []).length };
+  // UX-14: a workout with no weighted sets says "No total lifted" instead of "0 lb"; it still means 0 lb lifted.
+  return { exercises: +(t.match(/EXERCISES\s*\n\s*(\d+)/i)?.[1] ?? NaN), sets: +(t.match(/SETS\s*\n\s*(\d+)/i)?.[1] ?? NaN), totalLifted: t.match(/Total lifted: ([\d,]+) lb/)?.[1] ?? (/No total lifted: this workout has only assisted, bodyweight or timed sets/.test(t) ? '0' : null), totalUnavailable: /Total lifted unavailable/.test(t), mentions320: /\b320\b/.test(t), recordLines: [...t.matchAll(/^(.+?: .+?) \(best was (.+?)\)$/gm)].map(m => `${m[1]} | best was ${m[2]}`), records: (t.match(/New best|Personal best|record/gi) ?? []).length };
 }
 /** After Done, History (reloaded) for this workout: the sets it lists. The seeded earlier workout is Dec 8. */
 async function history(p) {

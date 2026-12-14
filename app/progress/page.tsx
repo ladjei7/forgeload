@@ -4,11 +4,10 @@ import Link from 'next/link';
 import { loadProgress } from '../lib/progressData';
 import { ui, Icon } from '../components/ui';
 import LiftChart from '../components/LiftChart';
-import { liftProgress, summary, recentRecords, improvement, headline, setLabel as rawLabel, type PSession } from '../lib/progressStats';
+import { liftProgress, summary, recentRecords, improvement, headline, workingChange, recordName, recordMeaning, dateLabel, setLabel as rawLabel, type PSession } from '../lib/progressStats';
 import { getUnit, type Unit } from '../lib/units';
 import type { MeasureKind } from '../lib/measure';
 
-const fmt = (d: Date) => d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
 
 export default function ProgressPage() {
   const [sessions, setSessions] = useState<PSession[] | null>(null);
@@ -82,11 +81,11 @@ export default function ProgressPage() {
                   <li key={r.lift.key + r.point.sessionId} className="flex items-baseline justify-between gap-3 py-2.5">
                     <span className="min-w-0">
                       <span className="block font-semibold">{r.lift.name}</span>
-                      <span className="block text-xs text-fl-tx2">Was {setLabel(r.previous, r.lift.kind)}</span>
+                      <span className="block text-xs text-fl-tx2">{recordName(r.lift.kind)} · was {setLabel(r.previous, r.lift.kind)}</span>
                     </span>
                     <span className="shrink-0 text-right">
                       <span className="block font-semibold tabular-nums">{setLabel(r.point, r.lift.kind)}</span>
-                      <span className="block text-xs text-fl-tx2">{fmt(r.point.date)}</span>
+                      <span className="block text-xs text-fl-tx2">{dateLabel(r.point, r.lift.points)}</span>
                     </span>
                   </li>
                 ))}
@@ -97,11 +96,12 @@ export default function ProgressPage() {
           {/* Every lift */}
           <section className={ui.card}>
             <h2 className={ui.h2}>Your lifts</h2>
-            <p className={`${ui.sub} mb-1`}>Your first time next to your best set. Tap a lift to see every workout; ▲ marks a step up in weight.</p>
+            <p className={`${ui.sub} mb-1`}>Your first time next to your best set; the badge says what improved. Tap a lift to see every workout; ▲ marks a step up in weight.</p>
             <ul className="divide-y divide-fl-line">
               {shown.map(l => {
                 const isOpen = open === l.key;
                 const up = improvement(l, unit);
+                const work = workingChange(l, unit);
                 const many = l.points.length > 1;
                 return (
                   <li key={l.key} className="py-1">
@@ -111,9 +111,10 @@ export default function ProgressPage() {
                         <span className="block text-xs text-fl-tx2">
                           {many ? <>First {setLabel(l.first, l.kind)} · Best {setLabel(l.best, l.kind)}</> : <>Starting point: {setLabel(l.best, l.kind)}</>}
                         </span>
+                        {work && <span className="block text-xs text-fl-tx2">Working weight {work.from} → {work.to} {unit}</span>}
                       </span>
                       {up && (
-                        <span className="shrink-0 rounded-full bg-fl-ok/15 px-2 py-0.5 text-xs font-semibold tabular-nums text-fl-ok">{up}</span>
+                        <span className="max-w-[45%] shrink-0 rounded-full bg-fl-ok/15 px-2 py-0.5 text-right text-xs font-semibold tabular-nums text-fl-ok-text">{up}</span>
                       )}
                       <Icon name={isOpen ? 'up' : 'down'} size={18} className="shrink-0 text-fl-tx2" />
                     </button>
@@ -121,13 +122,13 @@ export default function ProgressPage() {
                       <div className="pb-3">
                         <LiftChart points={l.points} kind={l.kind} name={l.name} unit={unit} />
                         <table className="mt-3 w-full text-sm tabular-nums">
-                          <caption className="sr-only">{l.name}: best set each workout</caption>
+                          <caption className="mb-1 text-left text-xs text-fl-tx2">{recordName(l.kind)}: {recordMeaning(l.kind)}.<span className="sr-only"> {l.name}: best set each workout.</span></caption>
                           <thead><tr className="text-left text-xs text-fl-tx2"><th className="py-1 font-medium">Date</th><th className="py-1 text-right font-medium">Best set</th></tr></thead>
                           <tbody>
                             {[...l.points].reverse().slice(0, allRows === l.key ? undefined : 10).map(p => (
                               <tr key={p.sessionId} className="border-t border-fl-line">
-                                <td className="py-1.5">{fmt(p.date)}</td>
-                                <td className="py-1.5 text-right">{p.deload && <span className="mr-1.5 text-xs font-semibold text-fl-tx2">Deload</span>}{p.weightUp && <span className="mr-1.5 text-xs font-semibold text-fl-ok">▲ Moved up</span>}{p.record && <span className="mr-1.5 text-xs font-semibold text-fl-ok">Record</span>}{setLabel(p, l.kind)}</td>
+                                <td className="py-1.5">{dateLabel(p, l.points)}</td>
+                                <td className="py-1.5 text-right">{p.deload && <span className="mr-1.5 text-xs font-semibold text-fl-tx2">Deload</span>}{p.weightUp && <span className="mr-1.5 text-xs font-semibold text-fl-ok-text">▲ Moved up</span>}{p.record && <span className="mr-1.5 text-xs font-semibold text-fl-ok-text">{recordName(l.kind)}</span>}{setLabel(p, l.kind)}</td>
                               </tr>
                             ))}
                           </tbody>
@@ -142,7 +143,7 @@ export default function ProgressPage() {
             {lifts.length > 8 && !showAll && <button onClick={() => setShowAll(true)} className={`${ui.secondary} mt-3`}>Show all {lifts.length} lifts</button>}
           </section>
 
-          <Link href="/history" className="flex h-12 items-center justify-center gap-1.5 font-semibold text-fl-acc">
+          <Link href="/history?from=progress" className="flex h-12 items-center justify-center gap-1.5 font-semibold text-fl-acc">
             All workouts <Icon name="arrowRight" size={18} />
           </Link>
         </div>
