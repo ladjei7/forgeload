@@ -1,5 +1,6 @@
 'use client';
-import { useState, useEffect } from 'react';
+import { useState, useEffect, Suspense } from 'react';
+import { useSearchParams } from 'next/navigation';
 import { supabase } from '../lib/supabase';
 import Link from 'next/link';
 import { ui } from '../components/ui';
@@ -44,7 +45,13 @@ type Session = {
 const PAGE = 20;
 type Meta = { tracking: string | null; perHand: boolean };
 
+// UX-16: History is reached from Home ("See all") or Progress ("All workouts"); the back link goes to the one you came from.
 export default function HistoryPage() {
+  return <Suspense fallback={null}><History /></Suspense>;
+}
+
+function History() {
+  const back = useSearchParams()?.get('from') === 'home' ? { href: '/', label: 'Home' } : { href: '/progress', label: 'Progress' };
   const [sessions, setSessions] = useState<Session[]>([]);
   const [loading, setLoading] = useState(true);
   const [failed, setFailed] = useState(false); // a read failed: never shown as "no workouts"
@@ -112,14 +119,14 @@ export default function HistoryPage() {
     return null;
   }
   const TREND = {
-    '↑': { cls: 'text-fl-ok', label: 'More than last time' },
+    '↑': { cls: 'text-fl-ok-text', label: 'More than last time' },
     '↓': { cls: 'text-fl-tx2', label: 'Less than last time' },
     '→': { cls: 'text-fl-tx2', label: 'About the same as last time' },
   } as const;
 
   return (
     <main className={ui.main}>
-      <Link href="/progress" className="-ml-1 mb-1 inline-flex h-10 items-center gap-1 px-1 text-sm font-semibold text-fl-tx2"><span aria-hidden="true">←</span> Progress</Link>
+      <Link href={back.href} className="-ml-1 mb-1 inline-flex h-10 items-center gap-1 px-1 text-sm font-semibold text-fl-tx2"><span aria-hidden="true">←</span> {back.label}</Link>
       <h1 className={`${ui.h1} mb-5`}>All workouts</h1>
 
       {loading && sessions.length === 0 && <p className="text-fl-tx2">Loading...</p>}
