@@ -12,7 +12,7 @@ import { recommend, buildProfile, headline, stepText, stepProblem, type Recommen
 import { restoreRest, type Rest } from '../lib/restTimer';
 import { loadLiveHistory, loadBestRows } from '../lib/historyQuery';
 import { liveHistory, bestSoFar, sameExercise, historyUnavailable, type Best } from '../lib/liveHistory';
-import { measureOf, bestOf, better, setText, countsForRecords } from '../lib/measure';
+import { measureOf, bestOf, better, setText, countsForRecords, unloggable, unloggableReason } from '../lib/measure';
 import { exerciseKey } from '../lib/engine/fromDb';
 import { pickCheckIns, recentlySwappedIn, SWAP_DAYS, type CheckInReason } from '../lib/effortCheckIns';
 import { loadEvents } from '../lib/events';
@@ -556,6 +556,10 @@ export default function LogPage() {
   const elapsed = session ? Math.max(0, Math.floor((now - Date.parse(session.started_at)) / 1000)) : 0;
   const longOpen = elapsed >= LONG_WORKOUT_MIN * 60;
   const clock = (sec: number) => (sec >= 3600 ? `${Math.floor(sec / 3600)}:${String(Math.floor((sec % 3600) / 60)).padStart(2, '0')}:${String(sec % 60).padStart(2, '0')}` : mmss(sec));
+  // UX-14: exercises whose tracking type Train can't log. They stay visible (with Swap) but never take a set,
+  // and they don't count toward progress or the "not logged" warning at Finish.
+  const blockedIds = new Set(exercises.filter(e => unloggable(meta[e.exercise_id ?? '']?.tracking)).map(e => e.id));
+  const loggableRows = (all: Record<string, SetRow[]>) => Object.entries(all).filter(([id]) => !blockedIds.has(id)).flatMap(([, v]) => v);
   const doneCount = Object.values(rows).flat().filter(r => r.done).length;
   const orphanSetCount = orphans.reduce((n, o) => n + o.sets.length, 0);
   // A lift that appears more than once today is labeled by block ("block 2 of 2"), on screen and for screen readers.
@@ -583,7 +587,7 @@ export default function LogPage() {
     }
     const nextHere = rs.findIndex((r, k) => k > i && !r.done);
     const idx = exercises.findIndex(e => e.id === ex.id);
-    const nextEx = nextHere >= 0 ? null : exercises.slice(idx + 1).find(e => (rowsRef.current[e.id] ?? []).some(r => !r.done));
+    const nextEx = nextHere >= 0 ? null : exercises.slice(idx + 1).find(e => !blockedIds.has(e.id) && (rowsRef.current[e.id] ?? []).some(r => !r.done));
     if (afterQuestion && focus) setFocusId('');
     const id = focus ? 'focus-entry' : nextHere >= 0 ? `set-${ex.id}-${nextHere}` : nextEx ? `set-${nextEx.id}-${(rowsRef.current[nextEx.id] ?? []).findIndex(r => !r.done)}` : '';
     if (!id) return;
@@ -735,6 +739,7 @@ export default function LogPage() {
   async function toggleSet(ex: PlanEx, i: number, confirmed = false, group?: string) {
     unlockAudio(); // a tap: lets the rest-end beep play later
     if (!session || closingRef.current) return;
+    if (blockedIds.has(ex.id)) return; // UX-14: never log an unsupported type as weight × reps
     const key = `${ex.id}:${i}`;
     const t0 = clockNow();
     if (!taps.current.allow(key, confirmed ? 'confirm' : 'toggle', t0, group)) return; // double taps: see lib/tapGuard
@@ -877,11 +882,11 @@ export default function LogPage() {
     // The workout as it is now, including anything logged, corrected or undone while Finish waited (R-01).
     const { rows, orphans, exercises, deload } = latest.current;
     // Every set was undone during the wait (legacy sets count as logged): an empty workout is discarded, not finished.
-    if (Object.values(rows).flat().every(r => !r.done) && orphans.every(o => o.sets.length === 0)) {
+    if (loggableRows(rows).every(r => !r.done) && orphans.every(o => o.sets.length === 0)) {
       if (confirm('No sets are logged. Discard this workout?')) await discardWorkout();
       return;
     }
-    const unchecked = Object.values(rows).flat().filter(r => !r.done).length;
+    const unchecked = loggableRows(rows).filter(r => !r.done).length;
     if (unchecked > 0 && !confirm(`${unchecked} set${unchecked === 1 ? '' : 's'} not checked off will be skipped. Finish workout?`)) return;
     // From here to the summary, set entry pauses, so the summary is exactly what was confirmed and saved.
     closingRef.current = true; setClosing(true);
@@ -985,11 +990,11 @@ export default function LogPage() {
 
   // ---------- render ----------
 
-  const allRows = Object.values(rows).flat();
+  const allRows = loggableRows(rows);
   // Sets that couldn't be placed in a block are saved sets too: they count, so the total matches the record.
   const orphanSets = orphans.reduce((n, o) => n + o.sets.length, 0);
   const totalSets = allRows.length + orphanSets, doneSets = allRows.filter(r => r.done).length + orphanSets;
-  const currentEx = session ? exercises.find(e => (rows[e.id] ?? []).some(r => !r.done))?.id : undefined;
+  const currentEx = session ? exercises.find(e => !blockedIds.has(e.id) && (rows[e.id] ?? []).some(r => !r.done))?.id : undefined;
 
   const card = 'rounded-2xl bg-fl-s1 border border-fl-line p-4';
   // Typed numbers: bright and semi-bold. Suggested numbers (placeholders): dimmer and regular weight, still readable.
@@ -1275,7 +1280,7 @@ export default function LogPage() {
           <section key={ex.id} aria-label={exLabel(ex)} className={`${card} mb-3 ${currentEx === ex.id ? '!border-fl-field' : ''} ${folded ? '!py-3' : ''}`}>
             <div className="flex items-baseline justify-between gap-2">
               <h2 className="min-w-0 text-lg font-bold leading-snug">{folded && <span className="mr-1 text-fl-ok-text" aria-hidden="true">✓</span>}{ex.exercise_name}</h2>
-              {session && rs.length > 0 && <span className="shrink-0 text-xs tabular-nums text-fl-tx2">{rs.filter(r => r.done).length}/{rs.length}</span>}
+              {session && rs.length > 0 && !blockedIds.has(ex.id) && <span className="shrink-0 text-xs tabular-nums text-fl-tx2">{rs.filter(r => r.done).length}/{rs.length}</span>}
             </div>
             {folded ? (
               <div className="flex items-center justify-between gap-2 text-sm text-fl-tx2">
@@ -1311,6 +1316,11 @@ export default function LogPage() {
                 <p className="mt-2 text-xs text-fl-tx2">Only today changes unless you tick the box. Your past sets stay in your history either way.</p>
               </div>
             )}
+            {blockedIds.has(ex.id) ? (
+              <p role="note" className="mt-2 rounded-xl bg-fl-s2 p-3 text-sm text-fl-tx2">
+                Forgeload can&apos;t log {unloggableReason(m?.tracking ?? '')} yet, so this exercise can&apos;t be logged here and nothing is saved as weight × reps. The rest of the workout works as usual{session ? '; you can also swap it for today.' : '.'}
+              </p>
+            ) : <>
             {/* Today's target: the number and one short line; the full reasoning is one tap away. */}
             <div className="mb-2 mt-2 border-l-4 border-fl-acc pl-3">
               <div className="flex items-center justify-between gap-2">
@@ -1532,6 +1542,7 @@ export default function LogPage() {
               </div>
             )}
             {effortBlock(ex, rs)}
+            </>}
             </>}
             </>}
           </section>
