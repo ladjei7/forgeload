@@ -354,6 +354,85 @@ const okContrast = p => p.evaluate(() => {
   });
 
   // UX-15: Home's first action reviews; only Train's Start creates a workout; Resume is one tap.
+  // UX-09 regression: the search for "Leg Press" fails; the picker offers Retry (never "Add as custom"), and Retry
+  // finds the existing lift, which is then added to the plan with no duplicate exercise created.
+  await run('ux09retry', async () => {
+    const { ctx, p, errs } = await open(b, { seed: 'ux', path: '/plan' });
+    const before = await dump();
+    const exBefore = before.exercises.length;
+    const box = p.getByLabel(/Search exercises to add/).first();
+    await hook('__failnext', { table: 'search_exercises', method: 'POST', status: 500, times: 1 });
+    await box.fill('Leg Press'); await sleep(1500);
+    const picker = p.locator('[role=group][aria-label^="Exercise results"]').first();
+    const failed = (await picker.innerText().catch(() => '')).replace(/\s+/g, ' ');
+    const createWhileFailed = await p.getByRole('button', { name: /Add "Leg Press" as a custom/ }).count();
+    const retryShown = await p.getByRole('button', { name: 'Retry search' }).count();
+    await shot(p, 'ux09-failed');
+    if (!retryShown) { note('UX-09 failed search then Retry', { failed, retryShown, createWhileFailed, errors: errs }); await ctx.close(); return; }
+    await p.getByRole('button', { name: 'Retry search' }).click();
+    const createDuringRetry = await p.getByRole('button', { name: /Add "Leg Press" as a custom/ }).count();
+    await sleep(1500);
+    const afterRetry = (await picker.innerText().catch(() => '')).replace(/\s+/g, ' ');
+    const createAfterRetry = await p.getByRole('button', { name: /Add "Leg Press" as a custom/ }).count();
+    const focusAfterRetry = await p.evaluate(() => document.activeElement?.getAttribute('aria-label'));
+    await shot(p, 'ux09-retried');
+    await picker.getByRole('button', { name: /^Leg Press Machine|^Leg Press\b/ }).first().click(); await sleep(300);
+    await p.getByRole('button', { name: 'Add exercise' }).click(); await sleep(1800);
+    const after = await dump();
+    const added = after.plan_exercises.filter(x => !before.plan_exercises.some(y => y.id === x.id)).map(x => ({ name: x.exercise_name, exercise_id: x.exercise_id }));
+    // A settled, successful empty search still offers Create.
+    await box.fill('Zzqx Sled Drag'); await sleep(1500);
+    const createForEmpty = await p.getByRole('button', { name: /Add "Zzqx Sled Drag" as a custom/ }).count();
+    note('UX-09 failed search then Retry', { failed, retryShown, createWhileFailed, createDuringRetry, afterRetry, createAfterRetry, focusAfterRetry,
+      added, exercisesBefore: exBefore, exercisesAfter: after.exercises.length, legPressRows: after.exercises.filter(x => /^leg press$/i.test(x.name)).length, createForEmpty, errors: errs });
+    await ctx.close();
+  });
+
+  // UX-14 regression: a distance_duration exercise in the workout is explained and can't be logged, in Standard and
+  // Focus; the Cable Row blocks before and after it log and finish as usual.
+  await run('ux14guard', async () => {
+    const { ctx, p, errs, dialogs } = await open(b, { seed: 'uxdistance', path: '/log' });
+    await sleep(1500);
+    const erg = () => p.locator('main section[aria-label^="Rowing Erg Distance"]');
+    const read = async () => ({ note: await erg().locator('[role=note]').innerText().catch(() => null), inputs: await erg().locator('input').count(),
+      logButtons: await erg().getByRole('button', { name: /Log set|Complete set|Hit target/ }).count(), swap: await erg().getByRole('button', { name: 'Swap exercise' }).count() });
+    const preview = await read();
+    await p.getByRole('button', { name: 'Start workout' }).click(); await sleep(2500);
+    const standard = await read();
+    // Standard: log the first Cable Row block (before the erg).
+    const first = p.locator('main section[aria-label^="ForgeLoad QA Cable Row"]').first();
+    await first.locator('input').nth(0).fill('90'); await first.locator('input').nth(1).fill('5');
+    await first.getByRole('button', { name: 'Log set 1' }).click(); await sleep(1200);
+    await shot(p, 'ux14-guard-standard', true);
+    const progressStandard = await p.getByRole('progressbar').first().getAttribute('aria-valuemax').catch(() => null);
+    // Focus: it opens on the next loggable block, not the erg; Previous shows the erg with the same guard.
+    await p.locator('main button', { hasText: /^Focus mode/ }).click(); await sleep(800);
+    const focusOpensOn = await p.locator('main section[aria-label]').first().getAttribute('aria-label');
+    await p.getByRole('button', { name: '← Previous' }).click(); await sleep(500);
+    const focus = await read();
+    const focusPosition = await p.locator('main').getByText(/^Exercise \d of \d$/).innerText().catch(() => null);
+    await shot(p, 'ux14-guard-focus');
+    await p.getByRole('button', { name: 'Next →' }).click(); await sleep(500);
+    // Log both sets of the second Cable Row block in Focus.
+    for (let k = 0; k < 2; k++) {
+      const entry = p.locator('#focus-entry'); const ins = entry.locator('input');
+      await ins.nth(0).fill('80'); await ins.nth(1).fill('10');
+      await entry.getByRole('button', { name: /Complete set|Hit target/ }).click(); await sleep(1500);
+      const later = p.getByRole('button', { name: /Later|Skip/ }); if (await later.count()) { await later.first().click(); await sleep(400); }
+    }
+    await p.locator('main button', { hasText: /^Focus mode/ }).click(); await sleep(600);
+    await p.getByRole('button', { name: /^Finish$/ }).click(); await sleep(4500);
+    const summary = (await text(p)).replace(/\s+/g, ' ');
+    const d = await dump();
+    const sess = d.workout_sessions.find(x => x.id !== 'sess-past' && x.completed_at);
+    const logs = d.exercise_logs.filter(l => l.workout_session_id === sess?.id);
+    const setsOf = l => d.exercise_sets.filter(x => x.exercise_log_id === l.id).map(x => `${x.weight}x${x.reps}`);
+    note('UX-14 distance_duration guard', { preview, standard, progressStandard, focusOpensOn, focus, focusPosition, finishPrompts: dialogs,
+      summary: { sets: (summary.match(/SETS (\d+)/) ?? [])[1] ?? null, total: (summary.match(/Total lifted: ([\d,]+) lb/) ?? [])[1] ?? null },
+      stored: { finished: !!sess, logs: logs.map(l => ({ name: l.exercise_name, sets: setsOf(l) })) }, errors: errs });
+    await ctx.close();
+  });
+
   await run('ux15', async () => {
     const { ctx, p, errs } = await open(b, { seed: 'week' });
     const homeAction = (await p.locator('main a, main button').filter({ hasText: /Start workout|Review & start|Train anyway/ }).first().innerText().catch(() => null));

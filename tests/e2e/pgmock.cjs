@@ -105,6 +105,14 @@ function seedUxPullup() {
     db.exercise_sets.push({ id: `apu-${i}`, exercise_log_id: L, set_number: 1, reps: 8, weight: w, rir: null, set_type: 'working', skipped: false, completed: true, user_id: 'u1' });
   });
 }
+// UX-14 guard: seed "ux" plus a built-in rowing erg tracked by distance and time (a type Train can't log),
+// placed between the two Cable Row blocks.
+function seedUxDistance() {
+  seedUx();
+  db.exercises.push({ id: 'ex-erg', name: 'Rowing Erg Distance', user_id: null, tracking_type: 'distance_duration', equipment: 'Machine', mechanic: 'compound', load_convention: 'total', instructions: null, muscle_group: 'Full Body', is_custom: false });
+  db.plan_exercises.find(x => x.id === 'pe2').sort_order = 2;
+  db.plan_exercises.push({ id: 'pe-erg', workout_day_id: 'd1', exercise_name: 'Rowing Erg Distance', exercise_id: 'ex-erg', target_sets: 2, rep_min: 8, rep_max: 12, sort_order: 1, user_id: 'u1' });
+}
 // UX audit fixtures. "week": control plan with two workouts and four finished workouts: Sun Dec 6 23:30 Chicago time
 // (Dec 7 in UTC, so last week locally), Tue Dec 8, and two on Thu Dec 10. Tests fix the browser clock at Thu Dec 10
 // 18:00 Chicago. Variants add a weekly schedule: rest today, planned today, a missed day, or a workout in progress.
@@ -307,7 +315,7 @@ http.createServer((req, res) => {
     if (u.pathname === '/__reqs') { if (req.method === 'DELETE') { reqLog.length = 0; return send(200, []); } return send(200, reqLog); }
     if (u.pathname === '/__fail') { failWrites = u.searchParams.get('on') === '1'; return send(200, { failWrites }); }
     if (failWrites && u.pathname.startsWith('/rest/v1/') && ['POST', 'PATCH', 'DELETE'].includes(req.method) && !u.pathname.includes('/rpc/')) return send(503, { message: 'Service Unavailable' });
-    if (u.pathname === '/__reset') { const sd = u.searchParams.get('seed') || 'fl01'; if (sd === 'two') seedTwo(); else if (sd === 'ux') seedUx(); else if (sd === 'uxlegacy') seedUxLegacy(); else if (sd === 'uxremoved') seedUxRemoved(false); else if (sd === 'uxremovedmix') seedUxRemoved(true); else if (sd === 'uxpullup') seedUxPullup(); else if (sd.startsWith('week')) seedWeek(sd.split('-')[1] || 'rotation'); else if (sd === 'overnight') seedOvernight(); else if (sd === 'progress') seedProgress(); else if (sd === 'long') seedLong(); else seed(sd); reqLog.length = 0; pushCalls.length = 0; delays = []; fails = []; rpcCalls.length = 0; return send(200, { ok: true }); }
+    if (u.pathname === '/__reset') { const sd = u.searchParams.get('seed') || 'fl01'; if (sd === 'two') seedTwo(); else if (sd === 'ux') seedUx(); else if (sd === 'uxlegacy') seedUxLegacy(); else if (sd === 'uxremoved') seedUxRemoved(false); else if (sd === 'uxremovedmix') seedUxRemoved(true); else if (sd === 'uxpullup') seedUxPullup(); else if (sd === 'uxdistance') seedUxDistance(); else if (sd.startsWith('week')) seedWeek(sd.split('-')[1] || 'rotation'); else if (sd === 'overnight') seedOvernight(); else if (sd === 'progress') seedProgress(); else if (sd === 'long') seedLong(); else seed(sd); reqLog.length = 0; pushCalls.length = 0; delays = []; fails = []; rpcCalls.length = 0; return send(200, { ok: true }); }
     UID = uidFrom(req.headers.authorization) || 'anon';
     if (u.pathname === '/__push') return send(200, pushCalls);
     if (u.pathname.startsWith('/auth/v1/token')) {
