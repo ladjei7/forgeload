@@ -3,6 +3,8 @@
 // Needs pgmock.cjs (NO_PLAN_RPC=1 for a database without migration 024) and `next start -p 3100`.
 const { chromium, devices } = require('playwright');
 const sleep = ms => new Promise(r => setTimeout(r, ms));
+// UX-08: the new-plan form opens from "+ New plan" in the page header.
+const openNewPlan = async p => { if (!(await p.getByPlaceholder('Plan name, e.g. My split').isVisible())) { await p.getByRole('button', { name: '+ New plan' }).click(); await new Promise(r => setTimeout(r, 300)); } };
 const API = 'http://localhost:54321', APP = process.env.APP || 'http://localhost:3100';
 const dump = async () => (await fetch(API + '/__dump')).json();
 const hook = (path, q) => fetch(`${API}/${path}?${new URLSearchParams(q)}`, { method: 'POST' });
@@ -56,8 +58,8 @@ const label = process.argv[2] || 'run';
 
   // 3. Two tabs make different plans current at the same moment.
   await p.goto(APP + '/plan'); await sleep(2500);
-  await p.getByPlaceholder('Plan name, e.g. My split').fill('Plan X'); await p.getByRole('button', { name: /^Create$/ }).click(); await sleep(2000);
-  await p.getByPlaceholder('Plan name, e.g. My split').fill('Plan Y'); await p.getByRole('button', { name: /^Create$/ }).click(); await sleep(2000);
+  await openNewPlan(p); await p.getByPlaceholder('Plan name, e.g. My split').fill('Plan X'); await p.getByRole('button', { name: /^Create$/ }).click(); await sleep(2000);
+  await openNewPlan(p); await p.getByPlaceholder('Plan name, e.g. My split').fill('Plan Y'); await p.getByRole('button', { name: /^Create$/ }).click(); await sleep(2000);
   const p2 = await ctx.newPage(); p2.on('dialog', d => d.accept());
   await p.goto(APP + '/plan'); await p2.goto(APP + '/plan'); await sleep(2500);
   const pick = async (page, name) => { const sel = page.getByRole('combobox', { name: 'Plan', exact: true }); const v = await sel.evaluate((s, n) => [...s.options].find(o => o.text.startsWith(n)).value, name); await sel.selectOption(v); await sleep(1200); };

@@ -3,6 +3,10 @@
 // node tests/e2e/phase3-plans.cjs [label]
 const { chromium, devices } = require('playwright');
 const sleep = ms => new Promise(r => setTimeout(r, ms));
+// UX-08: the new-plan form opens from "+ New plan" in the page header.
+// UX-08: templates sit under the folded "Change your plan" section.
+const openChange = async p => { const d = p.locator('main details', { has: p.getByRole('heading', { name: 'Change your plan' }) }); if (!(await d.evaluate(e => e.open).catch(() => true))) { await d.locator('summary').click(); await new Promise(r => setTimeout(r, 300)); } };
+const openNewPlan = async p => { if (!(await p.getByPlaceholder('Plan name, e.g. My split').isVisible())) { await p.getByRole('button', { name: '+ New plan' }).click(); await new Promise(r => setTimeout(r, 300)); } };
 const API = 'http://localhost:54321', APP = process.env.APP || 'http://localhost:3100';
 const dump = async () => (await fetch(API + '/__dump')).json();
 const hook = (path, q) => fetch(`${API}/${path}?${new URLSearchParams(q)}`, { method: 'POST' });
@@ -32,7 +36,7 @@ const label = process.argv[2] || 'run';
   // FL-02a: create a second plan, then add its first workout before the plan list reloads (slow read).
   await hook('__delay', { table: 'workout_plans', method: 'GET', ms: 3000, times: 2 });
   await hook('__delay', { table: 'create_plan', method: 'POST', ms: 2500, times: 1 }); // slow save (new app)
-  await p.getByPlaceholder('Plan name, e.g. My split').fill('Second plan');
+  await openNewPlan(p); await p.getByPlaceholder('Plan name, e.g. My split').fill('Second plan');
   await p.getByRole('button', { name: /^Create$/ }).click(); await sleep(400);
   const box = p.getByPlaceholder('New workout, e.g. Push');
   const addEnabled = await p.getByRole('button', { name: /^Add$/ }).isEnabled().catch(() => null);
@@ -82,10 +86,10 @@ const label = process.argv[2] || 'run';
   await hook('__failnext', { table: 'plan_exercises', method: 'POST', times: 1 });
   await hook('__failnext', { table: 'create_plan', method: 'POST', times: 1 });
   const tplSel = p.locator('select').last(); const tplName = await tplSel.evaluate(s => s.options[s.selectedIndex].text);
-  await p.getByRole('button', { name: /^Add this template$/ }).click(); await sleep(3000);
+  await openChange(p); await p.getByRole('button', { name: /^Add this template$/ }).click(); await sleep(3000);
   const msg1 = await p.locator('[role=alert], [role=status]').allTextContents();
   note('FL-06: first attempt (fails partway)', { msg: msg1, db: (await mine()).filter(x => x.name === tplName) });
-  await p.getByRole('button', { name: /^Add this template$/ }).click(); await sleep(3000);
+  await openChange(p); await p.getByRole('button', { name: /^Add this template$/ }).click(); await sleep(3000);
   note('FL-06: retry', { msg: await p.locator('[role=alert], [role=status]').allTextContents(), db: (await mine()).filter(x => x.name === tplName) });
 
   // FL-06b: the save succeeds but the answer is lost; the retry must not make a second copy.
@@ -93,14 +97,14 @@ const label = process.argv[2] || 'run';
   await hook('__failnext', { table: 'create_plan', method: 'POST', times: 2, after: 1 });
   await hook('__failnext', { table: 'plan_exercises', method: 'POST', times: 2, after: 1 });
   await tplSel.selectOption({ index: 1 }); const tpl2 = await tplSel.evaluate(s => s.options[s.selectedIndex].text);
-  await p.getByRole('button', { name: /^Add this template$/ }).click(); await sleep(3000);
+  await openChange(p); await p.getByRole('button', { name: /^Add this template$/ }).click(); await sleep(3000);
   const lostMsg = await p.locator('[role=alert], [role=status]').allTextContents();
   note('FL-06b: saved, but the answer was lost', { msg: lostMsg, db: (await mine()).filter(x => x.name === tpl2) });
-  if (lostMsg.join(' ').match(/wrong|Could not/)) { await p.getByRole('button', { name: /^Add this template$/ }).click(); await sleep(3000); }
+  if (lostMsg.join(' ').match(/wrong|Could not/)) { await openChange(p); await p.getByRole('button', { name: /^Add this template$/ }).click(); await sleep(3000); }
   note('FL-06b: retry', { msg: await p.locator('[role=alert], [role=status]').allTextContents(), db: (await mine()).filter(x => x.name === tpl2) });
 
   // An intentionally separate second request makes a second copy.
-  await p.getByRole('button', { name: /^Add this template$/ }).click(); await sleep(3000);
+  await openChange(p); await p.getByRole('button', { name: /^Add this template$/ }).click(); await sleep(3000);
   note('Second deliberate add', { db: (await mine()).filter(x => x.name === tpl2).length });
 
   R.rpc = (await (await fetch(API + '/__rpc')).json()).map(c => `${c.name} ${(c.a.p_request_id ?? c.a.p_plan_id ?? '').slice(0, 8)} ${c.a.p_name ?? ''}: ${c.outcome}`);
