@@ -2,24 +2,16 @@
 // The user's answer only picks which version of each exercise a starter plan begins with. Every exercise stays available to swap in later.
 // Names below are the exact library names (RepDB free tier, imported) so they resolve without guessing.
 import type { PlanTemplate } from './templates.ts';
+import { MOVEMENTS, rangeAfterSwap, type Level } from './movements.ts';
+import { toTemplate, toWork, replaced, type Step, type Work } from './slots.ts';
 
 export type Comfort = 'machines' | 'mixed' | 'all' | 'unsure';
-type Level = 1 | 2 | 3; // 1 machines and cables, 2 dumbbells and bodyweight, 3 barbells and hanging bodyweight
 
 /** "Not sure" starts with machines and dumbbells. Barbells only when the user chooses them. */
 export const comfortLevel = (c: Comfort): Level => (c === 'machines' ? 1 : c === 'all' ? 3 : 2);
 
-export const LEVEL: Record<string, Level> = {
-  // template names
-  'Barbell Bench Press': 3, 'Incline Barbell Bench Press': 3, 'Overhead Press': 3, 'Barbell Row': 3, 'Barbell Back Squat': 3, 'Romanian Deadlift': 3, 'Pull Up': 3, 'Barbell Curl': 3, 'Skull Crusher': 3,
-  'Incline Dumbbell Press': 2, 'Dumbbell Curl': 2, 'Hammer Curl': 2, 'Dumbbell Fly': 2, 'Lateral Raise': 2, Plank: 2,
-  'Tricep Pushdown': 1, 'Leg Curl': 1, 'Lat Pulldown': 1, 'Leg Press': 1, 'Seated Cable Row': 1, 'Leg Extension': 1, 'Face Pull': 1, 'Standing Calf Raise': 1,
-  // replacements
-  'Dumbbell Shoulder Press': 2, 'Dumbbell Bench Press': 2, 'Dumbbell Romanian Deadlift': 2, 'Single-Arm Dumbbell Row': 2, 'Dumbbell Goblet Squat': 2,
-  'Machine Shoulder Press': 1, 'Machine Chest Press': 1, 'Machine Back Extension': 1, 'Chest-Supported Machine Row': 1, 'Hack Squat': 1, 'Close Grip Lat Pulldown': 1,
-  'Dumbbell Lunge': 2,
-  'Cable Chest Press': 1, 'Cable Curl': 1, 'Cable Hammer Curl': 1, 'Cable Fly': 1, 'Cable Lateral Raise': 1, 'Cable Crunch': 1, 'Cable Tricep Pushdown': 1,
-};
+/** Equipment tier per exercise (from the shared movement table). */
+export const LEVEL: Record<string, Level> = Object.fromEntries(Object.entries(MOVEMENTS).map(([n, m]) => [n, m.level]));
 
 /** Ordered options per exercise, per target level. First one not already in the workout wins. */
 const SWAP: Record<string, { 2?: string[]; 1?: string[] }> = {
@@ -40,25 +32,41 @@ const SWAP: Record<string, { 2?: string[]; 1?: string[] }> = {
   'Single-Arm Dumbbell Row': { 1: ['Chest-Supported Machine Row', 'Seated Cable Row'] }, 'Dumbbell Goblet Squat': { 1: ['Leg Press', 'Hack Squat'] },
 };
 
-export type Adapted = { tpl: PlanTemplate; swapped: Record<string, string>; notes: string[] };
-
-export function applyComfort(tpl: PlanTemplate, comfort: Comfort): Adapted {
-  const level = comfortLevel(comfort); const swapped: Record<string, string> = {}; let kept = 0;
-  const days = tpl.days.map(d => {
-    const taken = new Set(d.exercises.filter(e => (LEVEL[e[0]] ?? 1) <= level).map(e => e[0]));
-    const out: typeof d.exercises = [];
-    for (const e of d.exercises) {
-      if ((LEVEL[e[0]] ?? 1) <= level) { out.push(e); continue; }
-      const pick = (SWAP[e[0]]?.[level as 1 | 2] ?? []).find(n => !taken.has(n));
-      if (pick) { taken.add(pick); swapped[pick] = e[0]; out.push([pick, e[1], e[2], e[3]]); }
-      else if (d.exercises.length > 3) { /* no allowed option and the day can spare it: leave it out */ }
-      else { kept++; out.push(e); }
+/**
+ * Each exercise above the comfort level starts as an easier version, in its own slot. The new exercise keeps the sets and
+ * range only when they suit it (a 30-60 second plank never becomes a 30-60 rep crunch, SCI-01).
+ */
+export function comfortWork(w: Work, level: Level): { work: Work; kept: number } {
+  let kept = 0; const removed = [...w.removed];
+  const days = w.days.map(d => {
+    const easy = (n: string) => (LEVEL[n] ?? 1) <= level;
+    const taken = new Set(d.slots.filter(s => easy(s.name)).map(s => s.name));
+    const slots: typeof d.slots = [];
+    for (const s of d.slots) {
+      if (easy(s.name)) { slots.push(s); continue; }
+      const pick = (SWAP[s.name]?.[level as 1 | 2] ?? []).find(n => !taken.has(n));
+      if (pick) { taken.add(pick); slots.push(replaced(s, 'comfort', pick, rangeAfterSwap(s.name, s.base, pick))); }
+      else if (d.slots.length > 3) removed.push({ id: s.id, day: d.name, name: s.name, stage: 'comfort' }); // no allowed option and the day can spare it
+      else { kept++; slots.push(s); }
     }
-    return { ...d, exercises: out };
+    return { ...d, slots };
   });
-  const notes: string[] = [];
+  return { work: { days, removed }, kept };
+}
+
+export function comfortNotes(comfort: Comfort, kept: number): string[] {
+  const level = comfortLevel(comfort), notes: string[] = [];
   if (level < 3) notes.push(level === 1 ? 'You chose mostly machines, so barbell lifts start as machine or cable versions.' : 'Barbell lifts start as dumbbell or machine versions. You can add barbells any time.');
   if (comfort === 'unsure') notes.push('You were not sure, so we started with machines and dumbbells.');
   if (kept) notes.push('A few exercises had no easier version, so they are kept. Swap them if you like.');
-  return { tpl: { ...tpl, days }, swapped, notes };
+  return notes;
+}
+
+/** `swaps`: every replacement, by workout and position (never by name: the same exercise can be original elsewhere). */
+export type Adapted = { tpl: PlanTemplate; swaps: (Step & { slot: string; day: string })[]; notes: string[] };
+
+export function applyComfort(tpl: PlanTemplate, comfort: Comfort): Adapted {
+  const { work, kept } = comfortWork(toWork(tpl), comfortLevel(comfort));
+  return { tpl: toTemplate(tpl, work), notes: comfortNotes(comfort, kept),
+    swaps: work.days.flatMap(d => d.slots.flatMap(s => s.steps.map(x => ({ ...x, slot: s.id, day: d.name })))) };
 }

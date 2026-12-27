@@ -5,10 +5,21 @@
 /** brand_new: never trained. new: beginner. some: intermediate. experienced: advanced. */
 export type Experience = 'brand_new' | 'new' | 'some' | 'experienced';
 const isNew = (e: Experience) => e === 'new' || e === 'brand_new';
-export type Rec = { primary: string; alternatives: string[]; why: string };
+/**
+ * Three different numbers, kept apart (SCI-08): the days someone CAN train (their answer), the visits a week we suggest
+ * starting with (`visits`), and how many workouts the plan rotates through (the template).
+ */
+export type Rec = { primary: string; alternatives: string[]; why: string; visits: number };
 
 export function recommendPlan(daysPerWeek: number, experience: Experience): Rec {
   const d = Math.min(6, Math.max(1, Math.round(daysPerWeek)));
+  return { ...planFor(d, experience), visits: isNew(experience) ? Math.min(4, d) : d };
+}
+
+/** Visits a week to plan for: the suggestion for the suggested plan, the days the person has for any other they pick. */
+export const visitsFor = (rec: Rec, days: number, templateId?: string | null) => (!templateId || templateId === rec.primary ? rec.visits : days);
+
+function planFor(d: number, experience: Experience): Omit<Rec, 'visits'> {
 
   if (d === 1) {
     return {
@@ -44,7 +55,9 @@ export function recommendPlan(daysPerWeek: number, experience: Experience): Rec 
 }
 
 // ---- Tailoring: the goal and session length change the plan itself ----
-import type { PlanTemplate, TemplateEx } from './templates';
+import type { PlanTemplate, TemplateEx } from './templates.ts';
+import { isPosterior, isTimed, movement, roleOf, type Range, type Role } from './movements.ts';
+import { rangeOf, replaced, toTemplate, toWork, type Slot, type SlotDay, type Work } from './slots.ts';
 import { estimateMinutes } from './homeSummary.ts';
 import { RULES } from './rules.ts';
 
@@ -55,8 +68,8 @@ export type Minutes = 25 | 40 | 55 | 75 | 45 | 60 | 90;
 
 export const GOAL_NOTE: Record<Goal, string> = {
   muscle: 'Moderate rep ranges (about 6 to 15) across the board, the usual choice for building muscle.',
-  strength: 'Your first two lifts each day move to heavier 4 to 6 rep ranges. Everything else stays moderate.',
-  both: 'Your first lift each day moves to a heavier 5 to 8 rep range. Everything else stays moderate.',
+  strength: 'Up to two big lifts in each workout use heavier 4 to 6 rep sets, and they come first. Everything else stays moderate.',
+  both: 'One big lift in each workout uses a heavier 5 to 8 rep range. Everything else stays moderate.',
   fat_loss: 'Moderate rep ranges, the same as for building muscle. Lifting helps you keep muscle while you lose fat; your eating does most of the fat loss.',
   fitness: 'Moderate to higher reps (about 8 to 15) so sessions build strength and work capacity without very heavy sets.',
 };
@@ -70,68 +83,134 @@ export const TIME_NOTE: Record<Minutes, string> = {
   90: 'All the exercises in each workout, with plenty of rest between sets.',
 };
 
-const isTimed = (e: TemplateEx) => e[3] >= 30; // planks and holds: the range is seconds
-const minutesOf = (ex: TemplateEx[]) => estimateMinutes(ex.map(e => ({ sets: e[1], repMax: isTimed(e) ? 15 : e[3] })));
+const minutesOf = (slots: Slot[]) => estimateMinutes(slots.map(s => ({ sets: s.sets, repMax: isTimed(s.name, rangeOf(s)[1]) ? 15 : rangeOf(s)[1] })));
+/** Estimated minutes for a finished workout, warm-up included. Timed holds count as an ordinary set, not as 60 reps. */
+export const templateMinutes = (ex: TemplateEx[]) => estimateMinutes(ex.map(e => ({ sets: e[1], repMax: isTimed(e[0], e[3]) ? 15 : e[3] })));
+
+export type FitOpts = { newer?: boolean };
+
+/** The goal's rep range for an exercise that isn't getting heavy sets. */
+export function goalRange(name: string, r: Range, goal: Goal): Range {
+  if (isTimed(name, r[1])) return r;
+  // Building muscle (or keeping it while losing fat): nothing below 6 reps, so the note's "6 to 15" is true.
+  if ((goal === 'muscle' || goal === 'fat_loss') && r[0] < 6) return [6, Math.max(10, r[1])];
+  if (goal === 'fitness') { const lo = Math.max(8, r[0]); return [lo, Math.max(15, lo + 4)]; }
+  return r;
+}
+
+const PUSH: Role[] = ['press_h', 'press_v'], PULL: Role[] = ['row', 'pull_v'];
+const family = (name: string) => { const r = roleOf(name); return r && PUSH.includes(r) ? 'push' : r && PULL.includes(r) ? 'pull' : r === 'hinge' ? 'hinge' : 'squat'; };
+
+/**
+ * Strength: which lifts get the heavy 4-6 sets (SCI-09). Chosen by what the exercise is, not its place in the list:
+ *  - only big multi-joint lifts, never a raise, curl, extension or lunge, and never one that loads an area to go easy on;
+ *  - the first one in the workout, then the one whose kind of work (push, pull, squat, hinge) has had the least heavy work so
+ *    far in the plan; within one kind, a different movement first (overhead press before a second chest press);
+ *  - a priority lift, when chosen, is always first.
+ * Heavy lifts move to the front of the workout, where strength work does best. Everything else keeps its own range.
+ */
+export function assignHeavy(days: SlotDay[], goal: Goal, priority?: string | null): SlotDay[] {
+  const per = goal === 'strength' ? 2 : goal === 'both' ? 1 : 0;
+  if (!per) return days;
+  const done: Record<string, number> = { push: 0, pull: 0, squat: 0, hinge: 0 };
+  return days.map(d => {
+    // An exercise we have no details for counts as eligible (older saved names), as before.
+    const can = d.slots.filter(s => !s.steady && !s.flagged && (movement(s.name)?.heavy ?? !isTimed(s.name, s.base[1])));
+    const picks: Slot[] = [];
+    const first = can.find(s => s.name === priority) ?? can[0];
+    if (first) { picks.push(first); done[family(first.name)]++; }
+    if (first && per > 1) {
+      const rest = can.filter(s => s !== first);
+      const score = (s: Slot) => done[family(s.name)] * 2 + (roleOf(s.name) !== null && roleOf(s.name) === roleOf(first.name) ? 1 : 0);
+      const second = rest.reduce<Slot | null>((a, b) => (!a || score(b) < score(a) ? b : a), null);
+      if (second) { picks.push(second); done[family(second.name)]++; }
+    }
+    const heavy = (s: Slot) => picks.includes(s);
+    const slots = d.slots.map(s => ({ s: { ...s, heavy: goal === 'strength' && heavy(s), base: goal === 'both' && heavy(s) ? [5, 8] as const : s.base }, at: heavy(s) ? picks.indexOf(s) : 9 }));
+    return { ...d, slots: slots.sort((a, b) => a.at - b.at).map(x => x.s) }; // stable: the others keep their order
+  });
+}
+
+/**
+ * Short sessions keep the first exercises, which can leave a whole plan without any hamstring work (SCI-04). When it
+ * would, one slot changes; no exercise is added. In order: a workout's second squat-type exercise; a machine back
+ * extension; otherwise the squat-type exercise of the second workout that has one, so the first keeps it.
+ */
+function keepHamstrings(kept: SlotDay[], full: SlotDay[]): SlotDay[] {
+  if (kept.some(d => d.slots.some(s => isPosterior(s.name)))) return kept;
+  const KNEE: (Role | null)[] = ['knee', 'lunge', 'leg_ext'];
+  const last = (d: SlotDay, ok: (s: Slot) => boolean) => { const i = d.slots.map(ok).lastIndexOf(true); return i; };
+  let day = kept.findIndex(d => d.slots.filter(s => KNEE.includes(roleOf(s.name))).length > 1), at = -1;
+  if (day >= 0) at = last(kept[day], s => KNEE.includes(roleOf(s.name)));
+  if (day < 0) { day = kept.findIndex(d => d.slots.some(s => roleOf(s.name) === 'back_ext')); if (day >= 0) at = last(kept[day], s => roleOf(s.name) === 'back_ext'); }
+  if (day < 0) { const with_ = kept.map((d, i) => (d.slots.some(s => KNEE.includes(roleOf(s.name))) ? i : -1)).filter(i => i >= 0); if (with_.length > 1) { day = with_[1]; at = last(kept[day], s => KNEE.includes(roleOf(s.name))); } }
+  if (day < 0 || at < 0) return kept;
+  const names = new Set(kept[day].slots.map(s => s.name));
+  const options = [...full[day].slots, ...full.flatMap(d => d.slots)].filter(s => isPosterior(s.name) && !names.has(s.name));
+  const pick = options[0];
+  if (!pick) return kept;
+  return kept.map((d, i) => (i !== day ? d : { ...d, slots: d.slots.map((s, j) => (j !== at ? s : { ...replaced(s, 'coverage', pick.name, pick.base), steady: true })) }));
+}
+
+/** An exercise the plan can't lose without losing its only work of that kind. */
+const isLastOfKind = (days: SlotDay[], s: Slot) => isPosterior(s.name) && !days.some(d => d.slots.some(x => x.id !== s.id && isPosterior(x.name)));
 
 /**
  * Goal sets the rep ranges; session length sets how much work fits. Short sessions keep the first
  * exercises (the main lifts come first). Then sets are added or removed until the estimate, warm-up
  * included, lands in the range the person picked.
  */
-export type FitOpts = { newer?: boolean };
-
-export function tailorTemplate(tpl: PlanTemplate, goal: Goal, minutes: Minutes, opts: FitOpts = {}): PlanTemplate {
-  const [lo, hi] = RULES.sessionTargets[minutes] ?? [45, 60];
-  return {
-    ...tpl,
-    days: tpl.days.map(d => {
-      let ex = d.exercises.map(e => [...e] as TemplateEx);
-      // Building muscle (or keeping it while losing fat): nothing below 6 reps, so the note's "6 to 15" is true.
-      if (goal === 'muscle' || goal === 'fat_loss') ex = ex.map(e => (!isTimed(e) && e[2] < 6 ? [e[0], e[1], 6, Math.max(10, e[3])] as TemplateEx : e));
-      if (goal === 'strength') ex = ex.map((e, i) => (i < 2 && !isTimed(e) ? [e[0], e[1], 4, 6] as TemplateEx : e));
-      if (goal === 'both') ex = ex.map((e, i) => (i < 1 && !isTimed(e) ? [e[0], e[1], 5, 8] as TemplateEx : e));
-      if (goal === 'fitness') ex = ex.map(e => (isTimed(e) ? e : [e[0], e[1], Math.max(8, e[2]), Math.max(15, Math.max(8, e[2]) + 4)] as TemplateEx));
-      if (minutes === 25) ex = ex.slice(0, 3);
-      if (minutes === 40 || minutes === 45) ex = ex.slice(0, 4);
-      ex = fitDay(ex, lo, hi, undefined, opts);
-      return { ...d, exercises: ex };
-    }),
-  };
+export function tailorWork(w: Work, goal: Goal, minutes: Minutes, opts: FitOpts = {}): Work {
+  const full = w.days.map(d => ({ ...d, slots: d.slots.map(s => ({ ...s, base: goalRange(s.name, s.base, goal) })) }));
+  const n = minutes === 25 ? 3 : minutes === 40 || minutes === 45 ? 4 : Infinity;
+  const kept = keepHamstrings(full.map(d => ({ ...d, slots: d.slots.slice(0, n) })), full);
+  return fitWork({ ...w, days: assignHeavy(kept, goal) }, minutes, undefined, opts);
 }
+export const tailorTemplate = (tpl: PlanTemplate, goal: Goal, minutes: Minutes, opts: FitOpts = {}): PlanTemplate => toTemplate(tpl, tailorWork(toWork(tpl), goal, minutes, opts));
 
 /** Add or remove sets until the day's estimate lands in [lo, hi]. `keep` exercises (focus areas) lose sets last. */
-function fitDay(input: TemplateEx[], lo: number, hi: number, keep: (name: string) => boolean = () => false, opts: FitOpts = {}): TemplateEx[] {
-  let ex = input.map(e => [...e] as TemplateEx);
+function fitDay(input: Slot[], lo: number, hi: number, keep: (name: string) => boolean, opts: FitOpts, needed: (s: Slot) => boolean): Slot[] {
+  let ex = [...input];
   const maxEach = opts.newer ? RULES.newer.maxSetsPerExercise : RULES.maxSetsPerExercise;
   const maxTotal = opts.newer ? RULES.newer.maxSessionSets : Infinity;
-  const total = () => ex.reduce((n, e) => n + e[1], 0);
+  const total = () => ex.reduce((n, e) => n + e.sets, 0);
+  const add = (i: number, by: number) => { ex = ex.map((e, k) => (k === i ? { ...e, sets: e.sets + by } : e)); };
   // Newer lifters: trim back to the caps first (later exercises lose sets first, never below 2).
   for (let guard = 0; guard < 60; guard++) {
-    const i = ex.map((e, k) => k).reverse().find(k => ex[k][1] > maxEach || (total() > maxTotal && ex[k][1] > 2 && ex[k][1] === Math.max(...ex.map(e => e[1]))));
+    const i = ex.map((e, k) => k).reverse().find(k => ex[k].sets > maxEach || (total() > maxTotal && ex[k].sets > 2 && ex[k].sets === Math.max(...ex.map(e => e.sets))));
     if (i === undefined) break;
-    ex[i] = [ex[i][0], ex[i][1] - 1, ex[i][2], ex[i][3]];
+    add(i, -1);
   }
   // Too long: take a set off the exercise with the most sets (later ones first, focus last; never below 2), then drop the last exercise (keep 3).
   for (let guard = 0; guard < 40 && minutesOf(ex) > hi; guard++) {
-    const order = ex.map((e, i) => i).filter(i => ex[i][1] > 2).sort((a, b) => Number(keep(ex[a][0])) - Number(keep(ex[b][0])) || ex[b][1] - ex[a][1] || b - a);
-    if (order.length) { const i = order[0]; ex[i] = [ex[i][0], ex[i][1] - 1, ex[i][2], ex[i][3]]; }
-    else if (ex.length > 3) ex = ex.slice(0, -1);
+    const order = ex.map((e, i) => i).filter(i => ex[i].sets > 2).sort((a, b) => Number(keep(ex[a].name)) - Number(keep(ex[b].name)) || ex[b].sets - ex[a].sets || b - a);
+    if (order.length) add(order[0], -1);
+    else if (ex.length > 3) { const i = ex.map(needed).lastIndexOf(false); ex = ex.filter((_, k) => k !== (i < 0 ? ex.length - 1 : i)); }
     else break;
   }
   // Too short: add a set to the main lifts first, one pass at a time.
+  const fixed = (e: Slot) => isTimed(e.name, rangeOf(e)[1]);
   for (let guard = 0; guard < 40 && minutesOf(ex) < lo; guard++) {
     if (total() >= maxTotal) break;
-    const open = ex.filter(e => !isTimed(e) && e[1] < maxEach);
+    const open = ex.filter(e => !fixed(e) && e.sets < maxEach);
     if (!open.length) break;
-    const fewest = Math.min(...open.map(e => e[1]));
-    const i = ex.findIndex(e => !isTimed(e) && e[1] === fewest && e[1] < maxEach);
-    ex[i] = [ex[i][0], ex[i][1] + 1, ex[i][2], ex[i][3]];
+    const fewest = Math.min(...open.map(e => e.sets));
+    add(ex.findIndex(e => !fixed(e) && e.sets === fewest && e.sets < maxEach), 1);
   }
   return ex;
 }
 
-/** Final pass after swaps and focus: every workout lands in the picked time. Focus exercises keep their extra sets if possible. */
-export function fitToTime(tpl: PlanTemplate, minutes: Minutes, keep?: (name: string) => boolean, opts: FitOpts = {}): PlanTemplate {
+/** Fit every workout to the picked time. The plan never loses its only hamstring exercise to the clock. */
+export function fitWork(w: Work, minutes: Minutes, keep: (name: string) => boolean = () => false, opts: FitOpts = {}): Work {
   const [lo, hi] = RULES.sessionTargets[minutes] ?? [45, 60];
-  return { ...tpl, days: tpl.days.map(d => ({ ...d, exercises: fitDay(d.exercises, lo, hi, keep, opts) })) };
+  const days = [...w.days], removed = [...w.removed];
+  w.days.forEach((d, i) => {
+    const slots = fitDay(d.slots, lo, hi, keep, opts, s => isLastOfKind(days, s));
+    for (const s of d.slots) if (!slots.some(x => x.id === s.id)) removed.push({ id: s.id, day: d.name, name: s.name, stage: 'time' });
+    days[i] = { ...d, slots };
+  });
+  return { days, removed };
 }
+
+/** Final pass after swaps and focus: every workout lands in the picked time. Focus exercises keep their extra sets if possible. */
+export const fitToTime = (tpl: PlanTemplate, minutes: Minutes, keep?: (name: string) => boolean, opts: FitOpts = {}): PlanTemplate => toTemplate(tpl, fitWork(toWork(tpl), minutes, keep, opts));

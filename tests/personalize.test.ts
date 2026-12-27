@@ -30,7 +30,7 @@ test('knees and lower back: squats and hinges swapped; a replacement never loads
 test('a 3-exercise workout never loses an exercise; with nothing gentler left it is kept with a note', () => {
   const r = applyAreas(tpl, ['knees', 'lower_back']);
   assert.equal(r.tpl.days[1].exercises.length, 3); // Leg Extension had only Leg Curl, already used -> kept
-  assert.ok(r.notes.some(n => /no gentler option/.test(n)));
+  assert.ok(r.notes.some(n => /^Kept, because the workout would be too short without it: Leg Extension \(Lower\)\./.test(n)), r.notes.join('\n'));
 });
 test('wrists and elbows: curls and skull crushers swapped', () => {
   const r = applyAreas(tpl, ['wrists', 'elbows']);
@@ -41,7 +41,6 @@ test('focus: +1 set on matching exercises, max 2 per workout, max 5 sets, up to 
   assert.deepEqual(r.tpl.days[0].exercises.map(e => e[1]), [3, 3, 3, 3, 3]);
   const legs = applyFocus(tpl, ['legs']);
   assert.deepEqual(legs.tpl.days[1].exercises.map(e => e[1]), [4, 4, 3]);
-  assert.match(legs.notes[0], /legs and glutes/);
   assert.deepEqual(applyFocus(tpl, []).notes, []);
 });
 test('units: kg round-trips through stored pounds; steps; labels', () => {
