@@ -252,7 +252,7 @@ function StartFlow({ change }: { change: boolean }) {
           {key === 'areas' && <>
             <label className="block">
               <span className="sr-only">Known injuries (optional)</span>
-              <textarea value={injury} onChange={e => setInjury(e.target.value.slice(0, 300))} rows={3} maxLength={300}
+              <textarea value={injury} onChange={e => { const t = e.target.value.slice(0, 300); if (readAreas(t).mentioned.join() !== read.mentioned.join()) setAreaSet({}); setInjury(t); }} rows={3} maxLength={300}
                 placeholder="For example: bad left knee" className="w-full rounded-2xl border border-fl-field bg-fl-s1 p-4 text-base text-fl-tx placeholder:text-fl-tx2" />
             </label>
             {noted && (
@@ -304,7 +304,7 @@ function StartFlow({ change }: { change: boolean }) {
           <h1 className="mb-1 mt-1 text-3xl font-bold leading-tight">{tpl.name}</h1>
           <p className="mb-4 text-fl-tx2">{blurbFor(tpl, visits || tpl.days.length)}</p>
           <div className="mb-4 space-y-2 rounded-2xl bg-fl-s1 border border-fl-line p-4 text-sm leading-relaxed text-fl-tx2">
-            <p><span className="font-semibold text-fl-tx">Why this split. </span>{rec.why}</p>
+            <p><span className="font-semibold text-fl-tx">Why this split. </span>{picked && picked !== rec.primary ? `You picked this one. Our first pick for your answers was ${TEMPLATES.find(t => t.id === rec.primary)!.name}. ` : ''}{rec.why}</p>
             {built?.rotationNote && <p><span className="font-semibold text-fl-tx">How it rotates. </span>{built.rotationNote}</p>}
             <p><span className="font-semibold text-fl-tx">Your goal. </span>{GOAL_NOTE[goal as Goal]}</p>
             <p><span className="font-semibold text-fl-tx">Your time. </span>{newer && mins === 75 ? 'Every exercise, about an hour with warm-up. While you\'re new we cap it at about 20 sets a workout: recovery matters more than extra sets, so use the spare time for longer rests.' : TIME_NOTE[mins as Minutes]}{built?.timeNote ? ` ${built.timeNote}` : ''}</p>

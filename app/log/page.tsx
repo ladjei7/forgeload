@@ -12,7 +12,7 @@ import { recommend, buildProfile, headline, stepText, stepProblem, type Recommen
 import { restoreRest, type Rest } from '../lib/restTimer';
 import { loadLiveHistory, loadBestRows } from '../lib/historyQuery';
 import { liveHistory, bestSoFar, sameExercise, historyUnavailable, measureUnknown, type Best } from '../lib/liveHistory';
-import { trackingOr, measureUnclear } from '../lib/movements';
+import { movement, trackingOr, measureUnclear } from '../lib/movements';
 import { loadPlanRows } from '../lib/planRows';
 import { swapImpact } from '../lib/swapImpact';
 import { parsePrescription } from '../lib/planRules';
@@ -1350,6 +1350,9 @@ export default function LogPage() {
                 </div>
                 <p className="mt-2 text-xs text-fl-tx2">Only today changes unless you tick the box. Your past sets stay in your history either way.</p>
               </div>
+            )}
+            {ex.rep_min >= 30 && movement(ex.exercise_name)?.measure === 'reps' && ( // plans saved before SCI-01 was fixed
+              <p role="note" className="mt-2 rounded-xl bg-fl-s2 p-3 text-sm">{ex.rep_min}-{ex.rep_max} looks like seconds, left over from a timed exercise. {movement(ex.exercise_name)!.range.join('-')} reps is usual here. You can change it on the Plan tab.</p>
             )}
             {blockedIds.has(ex.id) ? (
               <p role="note" className="mt-2 rounded-xl bg-fl-s2 p-3 text-sm text-fl-tx2">
