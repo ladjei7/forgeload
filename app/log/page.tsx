@@ -1,7 +1,7 @@
 'use client';
 import { logEvent } from '../lib/events';
 import { SWAP_REASONS, type SwapReason } from '../lib/rules';
-import ExercisePicker from '../components/ExercisePicker';
+import ExercisePicker, { type PickedExercise } from '../components/ExercisePicker';
 import HowTo, { type HowToInfo } from '../components/HowTo';
 import { Icon } from '../components/ui';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -13,6 +13,10 @@ import { restoreRest, type Rest } from '../lib/restTimer';
 import { loadLiveHistory, loadBestRows } from '../lib/historyQuery';
 import { liveHistory, bestSoFar, sameExercise, historyUnavailable, measureUnknown, type Best } from '../lib/liveHistory';
 import { trackingOr, measureUnclear } from '../lib/movements';
+import { loadPlanRows } from '../lib/planRows';
+import { swapImpact } from '../lib/swapImpact';
+import { parsePrescription } from '../lib/planRules';
+import SwapPreview, { effectiveRange, type TypedRange } from '../components/SwapPreview';
 import { measureOf, bestOf, better, setText, countsForRecords, unloggable, unloggableReason } from '../lib/measure';
 import { exerciseKey } from '../lib/engine/fromDb';
 import { pickCheckIns, recentlySwappedIn, SWAP_DAYS, type CheckInReason } from '../lib/effortCheckIns';
@@ -79,7 +83,7 @@ const LS = { plan: ACCOUNT.plan, rest: ACCOUNT.rest, draft: ACCOUNT.draft, swaps
 // each exercise was last asked on this device (so a skipped question still rotates to other exercises).
 function readJson<T>(key: string, fallback: T): T { try { const v = JSON.parse(getOwn(key) ?? 'null'); return v && typeof v === 'object' ? v as T : fallback; } catch { return fallback; } }
 // A swap-for-today is remembered per session so a reload mid-workout keeps it. The plan itself is not touched unless the user asks.
-type Swap = { name: string; id: string | null; fromName: string; fromId: string | null };
+type Swap = { name: string; id: string | null; fromName: string; fromId: string | null; /** Today's range, when the plan's can't carry over (seconds to reps, say). */ rx?: { min: number; max: number } };
 function readSwaps(sessionId: string | undefined): Record<string, Swap> { if (!sessionId) return {}; try { return JSON.parse(getOwn(LS.swaps(sessionId)) ?? '{}'); } catch { return {}; } }
 
 function lsGet(key: string): string | null { try { return localStorage.getItem(key); } catch { return null; } }
@@ -144,6 +148,10 @@ export default function LogPage() {
   const [swapName, setSwapName] = useState('');
   const [swapId, setSwapId] = useState('');
   const [swapPlan, setSwapPlan] = useState(false);
+  const [swapTo, setSwapTo] = useState<PickedExercise | null>(null);
+  const [swapRange, setSwapRange] = useState<TypedRange>(null);
+  const [swapRows, setSwapRows] = useState<Awaited<ReturnType<typeof loadPlanRows>>>(null); // the whole plan, to see what it would lose
+  const [planUndo, setPlanUndo] = useState<{ rowId: string; name: string; id: string | null; sets: number; min: number; max: number; to: string } | null>(null);
   const [swapReason, setSwapReason] = useState<SwapReason | ''>('');
   const [focus, setFocus] = useState(() => lsGet('fl-log-mode') === 'focus');
   const [focusId, setFocusId] = useState('');
@@ -211,7 +219,7 @@ export default function LogPage() {
       .eq('workout_day_id', day).order('sort_order');
     if (seq !== daySeq.current) return;
     const sw = readSwaps(activeSession?.id);
-    const list = ((exData ?? []) as PlanEx[]).map(e => (sw[e.id] ? { ...e, exercise_name: sw[e.id].name, exercise_id: sw[e.id].id } : e));
+    const list = ((exData ?? []) as PlanEx[]).map(e => (sw[e.id] ? { ...e, exercise_name: sw[e.id].name, exercise_id: sw[e.id].id, ...(sw[e.id].rx ? { rep_min: sw[e.id].rx!.min, rep_max: sw[e.id].rx!.max } : {}) } : e));
     setExercises(list);
 
     // How each exercise is logged (bodyweight, per-hand weights). Missing info = normal weight x reps.
@@ -711,17 +719,33 @@ export default function LogPage() {
     if (!swapId) return setError('Pick an exercise from the list to swap to.');
     if (swapId === ex.exercise_id) return setError('That is the same exercise.');
     setError('');
-    const to = { id: swapId, name: swapName.trim() };
+    const to = { id: swapId, name: swapName.trim() }, impact = swapImpactOf(ex), typed = impact && effectiveRange(impact, swapRange);
+    const rx = typed ? parsePrescription(String(ex.target_sets), typed.min, typed.max) : null;
+    if (rx?.problem) return setError(rx.problem);
     const sw = readSwaps(session.id); const orig = sw[ex.id] ?? { fromName: ex.exercise_name, fromId: ex.exercise_id };
     if (swapPlan) {
-      const { error: err } = await supabase.from('plan_exercises').update({ exercise_name: to.name, exercise_id: to.id }).eq('id', ex.id);
+      // The plan's own row, for Undo: after a swap for today it differs from what's on screen.
+      const { data: was } = await supabase.from('plan_exercises').select('exercise_name, exercise_id, target_sets, rep_min, rep_max').eq('id', ex.id).maybeSingle();
+      const { error: err } = await supabase.from('plan_exercises').update({ exercise_name: to.name, exercise_id: to.id, ...(rx ? { rep_min: rx.repMin, rep_max: rx.repMax } : {}) }).eq('id', ex.id);
       if (err) return setError('Could not change your plan. Check your connection and try again.');
+      const w = was as { exercise_name: string; exercise_id: string | null; target_sets: number; rep_min: number; rep_max: number } | null;
+      setPlanUndo(w ? { rowId: ex.id, name: w.exercise_name, id: w.exercise_id, sets: w.target_sets, min: w.rep_min, max: w.rep_max, to: to.name } : null);
       delete sw[ex.id];
-    } else sw[ex.id] = { name: to.name, id: to.id, fromName: orig.fromName, fromId: orig.fromId };
+    } else sw[ex.id] = { name: to.name, id: to.id, fromName: orig.fromName, fromId: orig.fromId, ...(rx ? { rx: { min: rx.repMin, max: rx.repMax } } : sw[ex.id]?.rx ? { rx: sw[ex.id].rx } : {}) };
     setOwn(LS.swaps(session.id), JSON.stringify(sw));
     const d = readDrafts(session.id); delete d[ex.id]; setOwn(LS.draft(session.id), JSON.stringify(d)); // typed numbers belonged to the old exercise
     logEvent('swap', { from: { id: ex.exercise_id, name: ex.exercise_name }, to, scope: swapPlan ? 'plan' : 'today', ...(swapReason ? { reason: swapReason } : {}) });
-    setSwapFor(''); setSwapName(''); setSwapId(''); setSwapPlan(false); setSwapReason('');
+    setSwapFor(''); setSwapName(''); setSwapId(''); setSwapPlan(false); setSwapReason(''); setSwapTo(null); setSwapRange(null);
+    await loadDayContext(session.workout_day_id, session);
+  }
+  const swapImpactOf = (ex: PlanEx) => (swapTo ? swapImpact({ name: ex.exercise_name, tracking: meta[ex.exercise_id ?? '']?.tracking }, swapTo,
+    [{ id: ex.id, day: days.find(d => d.id === dayId)?.day_name ?? 'this workout', sets: ex.target_sets, repMin: ex.rep_min, repMax: ex.rep_max }], swapRows?.rows ?? null) : null);
+  /** Undo a plan change made from here: the exercise and its sets and range go back together. */
+  async function undoPlanSwap() {
+    if (!planUndo || !session) return;
+    const u = planUndo, { error: err } = await supabase.from('plan_exercises').update({ exercise_name: u.name, exercise_id: u.id, target_sets: u.sets, rep_min: u.min, rep_max: u.max }).eq('id', u.rowId);
+    if (err) return setError('Could not undo. Check your connection and try again.');
+    setPlanUndo(null); setError('');
     await loadDayContext(session.workout_day_id, session);
   }
   function setRow(exId: string, i: number, patch: Partial<SetRow>) {
@@ -1295,14 +1319,20 @@ export default function LogPage() {
             <div className="text-xs text-fl-tx2">{blockOf[ex.id] && <span className="mr-1.5 rounded-full border border-fl-field px-1.5 py-px font-semibold text-fl-tx">Block {blockOf[ex.id].n} of {blockOf[ex.id].of}</span>}{prescriptionText(ex.target_sets, ex.rep_min, ex.rep_max, secs ? 'seconds' : 'reps')}{loadNote ? ` · ${loadNote}` : ''}</div>
             <div className="flex flex-wrap items-center gap-x-4">
               <HowTo key={ex.exercise_id ?? ex.exercise_name} name={ex.exercise_name} exerciseId={ex.exercise_id} info={ex.exercise_id ? (m?.howto ?? undefined) : null} compact />
-              {session && !rs.some(r => r.done) && swapFor !== ex.id && <button onClick={() => { setSwapFor(ex.id); setSwapName(''); setSwapId(''); }} aria-label="Swap exercise" className="-my-1 h-11 min-w-11 px-2 text-sm text-fl-tx2 underline-offset-2 hover:underline">Swap</button>}
+              {session && !rs.some(r => r.done) && swapFor !== ex.id && <button onClick={() => { setSwapFor(ex.id); setSwapName(''); setSwapId(''); setSwapTo(null); setSwapRange(null); setSwapRows(null); void loadPlanRows(planId).then(setSwapRows); }} aria-label="Swap exercise" className="-my-1 h-11 min-w-11 px-2 text-sm text-fl-tx2 underline-offset-2 hover:underline">Swap</button>}
               {session && rs.length > 0 && rs.every(r => r.done) && openDone[ex.id] && <button onClick={() => setOpenDone(o => ({ ...o, [ex.id]: false }))} className="-my-1 h-11 min-w-11 px-2 text-sm text-fl-tx2 underline-offset-2 hover:underline">Fold</button>}
             </div>
+            {planUndo?.rowId === ex.id && !rs.some(r => r.done) && (
+              <div role="status" className="mt-1 flex items-center justify-between gap-2 rounded-xl bg-fl-s2 px-3 py-1 text-sm">
+                <span>{planUndo.to} replaces {planUndo.name} in your plan.</span>
+                <button onClick={undoPlanSwap} className="h-11 shrink-0 px-2 font-semibold text-fl-acc underline underline-offset-2">Undo</button>
+              </div>
+            )}
             {readSwaps(session?.id)[ex.id] && <div className="text-xs text-fl-tx2">Swapped for today from {readSwaps(session?.id)[ex.id].fromName}</div>}
             {session && !rs.some(r => r.done) && swapFor === ex.id && (
               <div className="mt-2 rounded-xl bg-fl-s2 p-3">
                 <div className="mb-2 text-sm text-fl-tx2">Swap {ex.exercise_name} for:</div>
-                <ExercisePicker value={swapName} onChange={setSwapName} onPick={x => setSwapId(x?.id ?? '')} />
+                <ExercisePicker value={swapName} onChange={setSwapName} onPick={x => { setSwapId(x?.id ?? ''); setSwapTo(x); setSwapRange(null); }} />
                 <fieldset className="mb-3">
                   <legend className="mb-1.5 text-xs text-fl-tx2">Why? Optional, helps Forgeload suggest better</legend>
                   <div className="flex flex-wrap gap-2">
@@ -1313,6 +1343,7 @@ export default function LogPage() {
                   </div>
                 </fieldset>
                 <label className="mb-3 flex items-center gap-2 text-sm text-fl-tx2"><input type="checkbox" checked={swapPlan} onChange={e => setSwapPlan(e.target.checked)} className="h-5 w-5" />Also change it in my plan</label>
+                {swapTo && swapImpactOf(ex) && <SwapPreview impact={swapImpactOf(ex)!} from={ex.exercise_name} to={swapTo.name} typed={swapRange} setTyped={setSwapRange} today={!swapPlan} />}
                 <div className="flex gap-2">
                   <button onClick={() => doSwap(ex)} className="h-11 flex-1 rounded-xl bg-fl-acc font-bold text-fl-on-acc">Swap</button>
                   <button onClick={() => { setSwapFor(''); setSwapName(''); setSwapId(''); setSwapPlan(false); }} className="h-11 rounded-xl bg-fl-s2 px-4">Cancel</button>

@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { supabase } from '../lib/supabase';
 import { getOwn, getOwnJson, ACCOUNT } from '../lib/deviceStore';
 import Link from 'next/link';
-import ExercisePicker from '../components/ExercisePicker';
+import ExercisePicker, { type PickedExercise } from '../components/ExercisePicker';
 import HowTo from '../components/HowTo';
 import ScheduleEditor from '../components/ScheduleEditor';
 import ReorderList from '../components/ReorderList';
@@ -14,6 +14,9 @@ import { createPlanFromTemplate } from '../lib/applyTemplate';
 import { createPlan as createPlanRpc } from '../lib/planWrites';
 import { latestOnly, parsePrescription, requestIds } from '../lib/planRules';
 import { applyComfort, type Comfort } from '../lib/comfort';
+import { loadPlanRows } from '../lib/planRows';
+import { swapImpact } from '../lib/swapImpact';
+import SwapPreview, { effectiveRange, type TypedRange } from '../components/SwapPreview';
 import { ui, Icon, Notice } from '../components/ui';
 
 
@@ -58,7 +61,11 @@ export default function PlanPage() {
   const [repFor, setRepFor] = useState(''); // plan exercise being replaced
   const [repName, setRepName] = useState('');
   const [repId, setRepId] = useState('');
-  const [undo, setUndo] = useState<{ rowId: string; dayId: string; name: string; id: string | null; label: string } | null>(null);
+  const [undo, setUndo] = useState<{ rowId: string; dayId: string; name: string; id: string | null; sets: number; repMin: number; repMax: number; label: string } | null>(null);
+  // Replacing: the exercise picked, the rest of the plan (to see what the plan would lose), and a new range if one is needed.
+  const [repTo, setRepTo] = useState<PickedExercise | null>(null);
+  const [planRows, setPlanRows] = useState<Awaited<ReturnType<typeof loadPlanRows>>>(null);
+  const [repRange, setRepRange] = useState<TypedRange>(null);
 
   // What is on screen right now, for checks after an await (state in a closure may be stale).
   const planRef = useRef(''); const dayRef = useRef(''); const exForRef = useRef('');
@@ -244,23 +251,32 @@ export default function PlanPage() {
       requestAnimationFrame(() => document.getElementById(`row-${row}`)?.focus());
     }
   }
-  // Replace keeps the row's sets and reps. Past workouts keep the exercise they were logged with, so history is never rewritten.
+  const impactOf = (ex: PlanEx) => (repTo ? swapImpact({ name: ex.exercise_name, tracking: planRows?.tracking[ex.exercise_id ?? ''] }, repTo,
+    [{ id: ex.id, day: days.find(d => d.id === dayId)?.day_name ?? 'this workout', sets: ex.target_sets, repMin: ex.rep_min, repMax: ex.rep_max }], planRows?.rows ?? null) : null);
+  function openReplace(ex: PlanEx) {
+    setRepFor(ex.id); setRepName(''); setRepId(''); setRepTo(null); setRepRange(null); setPlanRows(null);
+    void loadPlanRows(planId).then(setPlanRows);
+  }
+  // Replace keeps the row's sets, and its reps unless they can't carry over (then the range on screen is used). Past
+  // workouts keep the exercise they were logged with, so history is never rewritten.
   async function replaceExercise(ex: PlanEx) {
     if (!repId) return setMessage('Pick an exercise from the list to replace it with.');
     if (repId === ex.exercise_id) return setMessage('That is the same exercise.');
-    const did = dayId, to = repName.trim();
-    const { data, error } = await supabase.from('plan_exercises').update({ exercise_name: to, exercise_id: repId }).eq('id', ex.id).select('id');
+    const did = dayId, to = repName.trim(), impact = impactOf(ex), typed = impact && effectiveRange(impact, repRange);
+    const rx = typed ? parsePrescription(String(ex.target_sets), typed.min, typed.max) : null;
+    if (rx?.problem) return setMessage(rx.problem);
+    const { data, error } = await supabase.from('plan_exercises').update({ exercise_name: to, exercise_id: repId, ...(rx ? { rep_min: rx.repMin, rep_max: rx.repMax } : {}) }).eq('id', ex.id).select('id');
     if (error) return setMessage('Error: ' + error.message);
     if (!data?.length) return setMessage('Could not replace it: this exercise is no longer in the workout.');
     logEvent('swap', { from: { id: ex.exercise_id, name: ex.exercise_name }, to: { id: repId, name: to }, scope: 'plan' });
-    setUndo({ rowId: ex.id, dayId: did, name: ex.exercise_name, id: ex.exercise_id, label: `Replaced ${ex.exercise_name} with ${to}. Your past sets stay in your history.` });
+    setUndo({ rowId: ex.id, dayId: did, name: ex.exercise_name, id: ex.exercise_id, sets: ex.target_sets, repMin: ex.rep_min, repMax: ex.rep_max, label: `Replaced ${ex.exercise_name} with ${to}. Your past sets stay in your history.` });
     setRepFor(''); setRepName(''); setRepId(''); setEditId(''); setMessage('');
     if (dayRef.current === did) await loadExercises(did);
   }
   async function undoReplace() {
     if (!undo) return;
     const u = undo;
-    const { data, error } = await supabase.from('plan_exercises').update({ exercise_name: u.name, exercise_id: u.id }).eq('id', u.rowId).select('id');
+    const { data, error } = await supabase.from('plan_exercises').update({ exercise_name: u.name, exercise_id: u.id, target_sets: u.sets, rep_min: u.repMin, rep_max: u.repMax }).eq('id', u.rowId).select('id');
     if (error) return setMessage('Error: ' + error.message + ' The replacement is still in place; try Undo again.');
     setUndo(null);
     if (!data?.length) return setMessage('Could not undo: that exercise is no longer in the workout.');
@@ -447,14 +463,15 @@ export default function PlanPage() {
                         {repFor === ex.id ? (
                           <div className="pt-2">
                             <p className="mb-2 text-sm text-fl-tx2">Replace {ex.exercise_name} in {day.day_name} with:</p>
-                            <ExercisePicker label={`Search exercises to replace ${ex.exercise_name} in ${day.day_name}`} value={repName} onChange={setRepName} onPick={x => setRepId(x?.id ?? '')} />
+                            <ExercisePicker label={`Search exercises to replace ${ex.exercise_name} in ${day.day_name}`} value={repName} onChange={setRepName} onPick={x => { setRepId(x?.id ?? ''); setRepTo(x); setRepRange(null); }} />
+                            {repTo && impactOf(ex) && <SwapPreview impact={impactOf(ex)!} from={ex.exercise_name} to={repTo.name} typed={repRange} setTyped={setRepRange} />}
                             <div className="flex gap-2">
                               <button onClick={() => replaceExercise(ex)} className={ui.primary}>Replace</button>
                               <button onClick={() => { setRepFor(''); setRepName(''); setRepId(''); }} className={ui.secondary}>Cancel</button>
                             </div>
                           </div>
                         ) : (
-                          <button onClick={() => { setRepFor(ex.id); setRepName(''); setRepId(''); }} className={ui.secondary}>Replace this exercise</button>
+                          <button onClick={() => openReplace(ex)} className={ui.secondary}>Replace this exercise</button>
                         )}
                       </div>
                     )}

@@ -2,7 +2,7 @@
 // It only proposes. The caller changes the plan after the user taps Accept, and records Undo.
 export type SwapEnd = { id: string | null; name: string };
 export type EventRow = { kind: string; payload: Record<string, unknown>; created_at: string };
-export type PlanRow = { id: string; workout_day_id: string; exercise_id: string | null; exercise_name: string };
+export type PlanRow = { id: string; workout_day_id: string; exercise_id: string | null; exercise_name: string; target_sets?: number; rep_min?: number; rep_max?: number };
 export type SwapSuggestion = { sid: string; from: SwapEnd; to: SwapEnd; count: number; rows: PlanRow[] };
 
 import { RULES } from './rules.ts';
