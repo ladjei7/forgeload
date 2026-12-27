@@ -109,13 +109,20 @@ export function rotationAnchor(events: RotationEvent[]): string | null {
   return last ? last.dayId : null;
 }
 
-/** Suggest a weekly schedule from a rotation: spread N workouts across the week with rest between where possible. */
-export function suggestSchedule(dayIds: string[], weekStart = 0): Schedule {
-  const n = Math.min(dayIds.length, 7);
+/**
+ * Suggest a weekly schedule: `visits` days spread across the week with rest between where possible, workouts in order. The
+ * number of visits is the person's, not the number of workouts (SCI-08): someone who trains once a week with a 3-workout
+ * plan is never quietly given 3 days. More visits than workouts start the list again; fewer leave some out (`unplanned`).
+ */
+export function suggestSchedule(dayIds: string[], weekStart = 0, visits: number = dayIds.length): Schedule {
+  const n = dayIds.length ? Math.min(Math.max(1, Math.round(visits)), 7) : 0;
   const patterns: Record<number, number[]> = { 1: [0], 2: [0, 3], 3: [0, 2, 4], 4: [0, 1, 3, 4], 5: [0, 1, 2, 4, 5], 6: [0, 1, 2, 3, 4, 5], 7: [0, 1, 2, 3, 4, 5, 6] };
   const days = patterns[n] ?? [];
-  return { mode: 'weekly', weekStart, slots: days.map((w, i) => ({ weekday: (w + weekStart) % 7, dayId: dayIds[i] })) };
+  return { mode: 'weekly', weekStart, slots: days.map((w, i) => ({ weekday: (w + weekStart) % 7, dayId: dayIds[i % dayIds.length] })) };
 }
+
+/** Workouts a weekly schedule never reaches: fixed days repeat the same workouts every week. */
+export const unplanned = (dayIds: string[], slots: Slot[]): string[] => dayIds.filter(id => !slots.some(s => s.dayId === id));
 
 // ---- What's next (shared by Home and the workout screen so they always agree) ----
 export type NextPick = {

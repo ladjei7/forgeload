@@ -124,3 +124,11 @@ test('persona test: the CSV uses the local date and time, not UTC', () => {
   assert.deepEqual(localParts(d.toISOString()), ['2026-11-20', '23:15']);
   assert.deepEqual(localParts(null, '2026-11-19'), ['2026-11-19', '']);
 });
+
+test('SCI-08: suggested days follow the visits a week, not the number of workouts', async () => {
+  const { suggestSchedule, unplanned } = await import('../app/lib/schedule.ts');
+  const at = (ids: string[], n?: number) => suggestSchedule(ids, 0, n).slots.map(s => `${s.weekday}${s.dayId}`).join(' ');
+  assert.equal(at(['A', 'B', 'C'], 1), '0A'); assert.equal(at(['A', 'B', 'C'], 2), '0A 3B'); assert.equal(at(['A', 'B', 'C']), '0A 2B 4C');
+  assert.equal(at(['A', 'B', 'C', 'D'], 6), '0A 1B 2C 3D 4A 5B'); assert.equal(at([], 3), '');
+  assert.deepEqual(unplanned(['A', 'B', 'C'], suggestSchedule(['A', 'B', 'C'], 0, 2).slots), ['C']); assert.deepEqual(unplanned(['A', 'B'], suggestSchedule(['A', 'B'], 0, 5).slots), []);
+});

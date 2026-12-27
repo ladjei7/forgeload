@@ -4,8 +4,9 @@
 // (once) about a planned workout that was missed. Saving restarts the schedule from today, so
 // nothing earlier can count as missed.
 import { useEffect, useState } from 'react';
-import { suggestSchedule, type Schedule, type Slot } from '../lib/schedule';
+import { suggestSchedule, unplanned, type Schedule, type Slot } from '../lib/schedule';
 import { loadSchedule, saveSchedule, ROTATION } from '../lib/scheduleData';
+import { getOwnJson, ACCOUNT } from '../lib/deviceStore';
 import { ui, Notice } from './ui';
 
 const WEEKDAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
@@ -14,6 +15,8 @@ export default function ScheduleEditor({ planId, days }: { planId: string; days:
   const [saved, setSaved] = useState<Schedule | null>(null);
   const [mode, setMode] = useState<Schedule['mode']>('rotation');
   const [slots, setSlots] = useState<Slot[]>([]);
+  // Visits a week: what was agreed when the plan was made, if this device knows; otherwise one per workout, shown and editable.
+  const [visits, setVisits] = useState(() => { const v = Number(getOwnJson<{ visits?: unknown }>(ACCOUNT.answers, {}).visits); return v >= 1 && v <= 7 ? v : Math.min(7, Math.max(1, days.length)); });
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
 
@@ -26,6 +29,8 @@ export default function ScheduleEditor({ planId, days }: { planId: string; days:
   const valid = slots.filter(s => days.some(d => d.id === s.dayId)); // a removed workout drops out
   const dayFor = (w: number) => valid.find(s => s.weekday === w)?.dayId ?? '';
   const setDay = (w: number, dayId: string) => setSlots([...valid.filter(s => s.weekday !== w), ...(dayId ? [{ weekday: w, dayId }] : [])].sort((a, b) => a.weekday - b.weekday));
+  const ids = days.map(d => d.id), left = unplanned(ids, valid).map(id => days.find(d => d.id === id)!.day_name);
+  const suggest = (n: number) => { setSlots(suggestSchedule(ids, 0, n).slots); setMsg(null); };
   const changed = saved && (mode !== saved.mode || JSON.stringify(valid) !== JSON.stringify(saved.slots.filter(s => days.some(d => d.id === s.dayId))));
 
   async function save() {
@@ -54,7 +59,7 @@ export default function ScheduleEditor({ planId, days }: { planId: string; days:
           ['rotation', 'Rotation (recommended)', 'Do the next workout whenever you train. Missing a day never puts you behind.'],
           ['weekly', 'Weekly schedule', "Pick your training days. Home shows what's planned and asks once if you miss one."],
         ] as const).map(([id, title, sub]) => (
-          <button key={id} role="radio" aria-checked={mode === id} onClick={() => { setMode(id); setMsg(null); if (id === 'weekly' && valid.length === 0) setSlots(suggestSchedule(days.map(d => d.id)).slots); }}
+          <button key={id} role="radio" aria-checked={mode === id} onClick={() => { setMode(id); setMsg(null); if (id === 'weekly' && valid.length === 0) suggest(visits); }}
             className={`w-full break-words rounded-xl border p-3 text-left ${mode === id ? 'border-fl-acc bg-fl-tint' : 'border-fl-line bg-fl-s2'}`}>
             <span className="block font-semibold">{title}</span>
             <span className="block text-sm text-fl-tx2">{sub}</span>
@@ -64,6 +69,17 @@ export default function ScheduleEditor({ planId, days }: { planId: string; days:
 
       {mode === 'weekly' && (
         <div className="mt-4">
+          <label className="mb-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-sm font-semibold">
+            Days a week you&apos;ll train
+            <select value={visits} onChange={e => { const n = Number(e.target.value); setVisits(n); suggest(n); }} className={`${ui.input} h-11 w-24`} aria-label="Days a week you'll train">
+              {[1, 2, 3, 4, 5, 6, 7].map(n => <option key={n} value={n}>{n}</option>)}
+            </select>
+          </label>
+          {left.length > 0 && valid.length > 0 && (
+            <p role="note" className="mb-2 rounded-xl bg-fl-s2 p-3 text-sm">
+              Fixed days repeat the same workouts every week, so <span className="font-semibold">{left.join(' and ')}</span> would never come up. Rotation goes through all {days.length} workouts in order, however often you train.
+            </p>
+          )}
           <div className="divide-y divide-fl-line">
             {WEEKDAYS.map((w, i) => (
               <label key={w} className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 py-2">
@@ -75,7 +91,7 @@ export default function ScheduleEditor({ planId, days }: { planId: string; days:
               </label>
             ))}
           </div>
-          <button onClick={() => { setSlots(suggestSchedule(days.map(d => d.id)).slots); setMsg(null); }} className={`${ui.textBtn} -ml-2 mt-1`}>Suggest days for me</button>
+          <button onClick={() => suggest(visits)} className={`${ui.textBtn} -ml-2 mt-1`}>Suggest days for me</button>
         </div>
       )}
 
