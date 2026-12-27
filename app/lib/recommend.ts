@@ -34,7 +34,7 @@ function planFor(d: number, experience: Experience): Omit<Rec, 'visits'> {
       alternatives: d === 3 && !isNew(experience) ? ['ul2'] : [],
       why: d === 2
         ? 'With 2 days a week, training your whole body each session gives every muscle regular work. The plan has 3 workouts and just continues where you left off, so you are never behind.'
-        : 'With 3 days a week, a full body workout each time trains every muscle several times a week with rest days between.',
+        : 'With 3 days a week, a full body workout each time trains most muscles several times a week with rest days between.',
     };
   }
   if (d === 4) {

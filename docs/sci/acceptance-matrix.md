@@ -21,6 +21,17 @@ Every finding was reproduced on `c5f01c9` before any fix: the shipped code gave 
 | **SCI-11** P2. Swaps spread a gap | Three swaps from RDL to Leg Extension offered to change both rows with no warning. Ranges were carried across units. | The offer names both workouts and says the plan would have no hip hinge. The person can still accept. A change between reps and seconds asks for a new range. Undo restores the exercise, sets and range. Equipment swaps still suggest nothing. | Unit (`swapImpact`), UI (Plan, Train, Home) | Met |
 | **SCI-12** P2. Broad tests cover a prototype | The all-pattern and weekly-set tests imported `design-preview/generate`. | Onboarding and the tests call one function, `buildStarterPlan`. It is run over all 16,944 audited cases and more than 5,000 new combinations. The old tests are labelled "prototype generator". | Unit (`starterPlan`), UI (screen equals builder for 13 profiles) | Met |
 
+## Before and after, same answers, same data
+
+Chromium emulation at 390 px, both builds against the stand-in database.
+
+- SCI-01: [P25 plan](evidence/P25.jpg), [P25 in Train](evidence/P25-train-crunch.jpg)
+- SCI-02: [P19, the 8-12 day](evidence/sci-jobs19-B.jpg)
+- SCI-03: [P15](evidence/P15.jpg)
+- SCI-04: [P28](evidence/P28.jpg)
+- SCI-05, SCI-10: [P09](evidence/P09.jpg)
+- SCI-11: [swap suggestion](evidence/swap-suggestion.jpg)
+
 ## What changed across the matrix
 
 8,258 of 16,944 cases changed, and 330 of the 864 balanced baselines. Reasons overlap: SCI-09 4,636, SCI-05 3,320, SCI-04 1,914, SCI-01 1,026. P05, P07, P10, P16, P17, P20, P29 and P30 are identical to the audit.
@@ -39,7 +50,13 @@ Row-by-row profiles: [`matrix-changes.md`](matrix-changes.md).
 - **Some workouts are shorter than the time picked:** 430 cases, up from 347, because exercises that don't fit are left out instead of replaced badly. The plan says so.
 - **Some plans lose their hinge when the lower back is flagged.** The plan says so. This is the intended trade.
 - **Plans saved before this change keep their old ranges.** There is no migration. Train now points out a rep exercise whose range looks like leftover seconds.
-- **`user_events` rows can't be removed by the account that made them.** The hosted check may leave a few on the disposable test account.
+
+## Existing checks that were edited
+
+- **FL-03, history reads:** the check wanted every read to ask for exactly 40 rows. SCI-02 adds one read of 6 rows for a workout's own results when 40 results from other workouts crowd them out. The check now allows 40 or 6, newest first, and nothing else.
+- **`comfort.test.ts`:** one test read the old plan-wide "swapped" map, which was the SCI-10 fault. It now checks each swap in its own workout and position.
+- **`personalize.test.ts`:** one test expects the new wording for an exercise that was kept, and the check of the old focus note moved to `starterPlan.test.ts`, where the note is now written.
+- **`generate.test.ts`:** names only ("prototype generator").
 
 ## Not proven
 

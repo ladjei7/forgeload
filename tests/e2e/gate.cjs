@@ -70,7 +70,7 @@ const SCENARIOS = {
     const home = s('Home'), train = s('Train: targets'), prog = s('Progress'), hist = s('History'), exp = s('Export'), down = s('Train with history unreadable');
     return [
       ['FL-03: Home and Train both build on the newest of 1,001 logs (205 -> 210)', /Last 205×10/.test(home.bench ?? '') && /Target 210×8,8,8/.test(home.bench ?? '') && /^210 lb × 8, 8, 8/.test(train.bench ?? ''), { home: home.bench, train: train.bench }],
-      ['FL-03: reads are bounded per exercise, newest first', (home.exerciseLogReads ?? []).length > 0 && home.exerciseLogReads.every(x => /limit=40 order=workout_sessions\(completed_at\)\.desc/.test(x)), home.exerciseLogReads],
+      ['FL-03: reads are bounded per exercise, newest first', (home.exerciseLogReads ?? []).length > 0 && home.exerciseLogReads.every(x => /^limit=(40|6) order=workout_sessions\(completed_at\)\.desc,/.test(x)) && home.exerciseLogReads.some(x => /^limit=40 /.test(x)), home.exerciseLogReads], // 6: this workout's own newest logs, asked for only when 40 from elsewhere crowd them out (SCI-02)
       ['FL-04: more assistance is never a record', /Best 40 lb assist × 8/.test(prog.pullup ?? '') && /assist/.test(train.pullup ?? ''), prog.pullup],
       ['FL-12: a plank reads in seconds', /40 s/.test(prog.plank ?? '') && /^Hold /.test(train.plank ?? ''), prog.plank],
       ['FL-07: Progress reads past the first 500 workouts', (prog.sessionPages ?? []).length >= 2, prog.sessionPages],
