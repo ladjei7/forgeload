@@ -24,7 +24,7 @@ audited.rows.forEach(([a, , c], i) => {
     if (all.some(e => e[3] <= 6 && !movement(e[0])!.heavy)) count.iso[j]++; });
 });
 const bal = new Map(audited.rows.slice(0, 16416).filter(([a]) => !a[5].length && !a[6]).map(([a]) => [JSON.stringify(a.slice(0, 5)), buildFrom(a)]));
-const focus = ['legs', 'chest_back', 'arms', 'shoulders'].map(f => { let zero = 0, claim = 0, n = 0; for (const [a] of audited.rows.slice(0, 16416)) { if (a[5].length !== 1 || a[5][0] !== f) continue; n++; const p = buildFrom(a), sum = (q: typeof p) => q.tpl.days.reduce((s, d) => s + d.exercises.reduce((k, e) => k + (inFocus(e[0], [f as 'arms']) ? e[1] : 0), 0), 0); if (sum(p) <= sum(bal.get(JSON.stringify(a.slice(0, 5)))!)) { zero++; if (/more across/.test(p.focusNotes[0])) claim++; } } return [f, n, zero, claim]; });
+const focus = ['legs', 'chest_back', 'arms', 'shoulders'].map(f => { let zero = 0, claim = 0, n = 0; for (const [a] of audited.rows.slice(0, 16416)) { if (a[5].length !== 1 || a[5][0] !== f) continue; n++; const p = buildFrom(a), sum = (q: typeof p) => q.tpl.days.reduce((s, d) => s + d.exercises.reduce((k, e) => k + (inFocus(e[0], [f as 'arms']) ? e[1] : 0), 0), 0); if (sum(p) <= sum(bal.get(JSON.stringify(a.slice(0, 5)))!)) { zero++; if (/more sets? across/.test(p.focusNotes[0])) claim++; } } return [f, n, zero, claim]; });
 const digest = createHash('sha256').update(hashes.join('\n')).digest('hex');
 console.log({ changed, base, reasons, count, focus, digest });
 if (process.argv.includes('--write')) {

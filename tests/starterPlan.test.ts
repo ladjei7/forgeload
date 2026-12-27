@@ -57,7 +57,7 @@ test('rules that hold for every case: matrix, alternatives, and every pair of ar
     for (const g of groups) assert.ok(all.some(x => g.includes(roleOf(x)!)), `no ${g[0]} in the whole plan: ${at}`);
     // Every exercise that left the plan for an area is accounted for, in words.
     for (const r of p.removed) if (r.stage === 'area') assert.ok(p.areaNotes.some(t => /left out/i.test(t) && t.includes(r.name) && t.includes(r.day)), `${r.name} left ${r.day} silently: ${at}`);
-    for (const f of p.focus) assert.equal(p.focusNotes.some(t => /sets? more across/.test(t) && t.startsWith(f.focus === 'legs' ? 'Legs' : f.focus === 'chest_back' ? 'Chest' : f.focus === 'arms' ? 'Arms' : 'Shoulders')), f.gain > 0, `focus promise: ${at}`);
+    for (const f of p.focus) assert.equal(p.focusNotes.some(t => /more sets? across/.test(t) && t.startsWith(f.focus === 'legs' ? 'Legs' : f.focus === 'chest_back' ? 'Chest' : f.focus === 'arms' ? 'Arms' : 'Shoulders')), f.gain > 0, `focus promise: ${at}`);
   }
   assert.ok(n > 16944 + extraCases().length - 1 && extraCases().length > 5000, String(n));
 });
@@ -138,7 +138,7 @@ test('SCI-06: a focus note is the real difference from the balanced plan, per fo
     p.focus.forEach((f, i) => {
       const sets = (q: typeof p) => q.tpl.days.reduce((n, d) => n + d.exercises.reduce((k, e) => k + (inFocus(e[0], [f.focus]) ? e[1] : 0), 0), 0);
       assert.equal(f.gain, sets(p) - sets(plain));
-      if (f.gain <= 0) { zero++; if (/more across/.test(p.focusNotes[i])) claimed++; }
+      if (f.gain <= 0) { zero++; if (/more sets? across/.test(p.focusNotes[i])) claimed++; }
       if (f.gain <= 0) was++;
     });
   }
@@ -150,7 +150,7 @@ test('SCI-06 P04 and P27: no promise, a reason, and what would really add sets',
   // Full-body workouts have no arm exercise at any length, so time can't help; a trade the person agrees to can.
   assert.equal(timeForFocus(asAnswers(p4.a), 'arms'), null);
   const swap = tradeForFocus(asAnswers(p4.a), 'arms')!; assert.deepEqual(swap.swaps, ['Seated Cable Row for Dumbbell Curl in Full Body C']);
-  const traded = buildStarterPlan({ ...asAnswers(p4.a), trade: ['arms'] }); assert.equal(traded.focus[0].gain, swap.gain); assert.match(traded.focusNotes[0], /sets more across/);
+  const traded = buildStarterPlan({ ...asAnswers(p4.a), trade: ['arms'] }); assert.equal(traded.focus[0].gain, swap.gain); assert.match(traded.focusNotes[0], /more sets across/);
   assert.equal(traded.labels[2].at(-1), 'Your choice, in place of Seated Cable Row');
   assert.match(p27.now.focusNotes[0], /^Legs and glutes: no extra sets.*cap each workout at 20 sets/); assert.equal(p27.now.focus[0].why, 'cap');
 });

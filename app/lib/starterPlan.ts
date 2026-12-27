@@ -24,6 +24,8 @@ export type StarterAnswers = {
   trade?: Focus[];
   /** Start with the assisted pull-up machine instead of unassisted pull-ups. */
   assistedPullUps?: boolean;
+  /** Evaluation only (SCI-07), never set by the app: false = the template's own sets, not topped up to the picked time. */
+  fill?: boolean;
 };
 
 /** What one focus choice changed, against the same plan without any focus. */
@@ -73,11 +75,11 @@ function compose(a: StarterAnswers, base: PlanTemplate, focus: Focus[]): { work:
   const newer = isNewer(a.experience), level = comfortLevel(a.comfort);
   const eased = comfortWork(toWork(base), level);
   const own = a.assistedPullUps ? assistPullUps(eased.work) : eased.work;
-  const tailored = tailorWork(own, a.goal, a.minutes, { newer });
+  const tailored = tailorWork(own, a.goal, a.minutes, { newer, fill: a.fill });
   const room = a.trade?.length ? tradeSlots(tailored, a.trade, a.minutes, level === 1) : tailored;
   const gentle = areaWork(room, a.areas, level, (n, r) => goalRange(n, r, a.goal));
   const heavy = a.areas.length || a.priority ? { ...gentle, days: assignHeavy(gentle.days, a.goal, a.priority) } : gentle;
-  return { work: fitWork(focusWork(heavy, focus), a.minutes, n => inFocus(n, focus), { newer }), kept: eased.kept };
+  return { work: fitWork(focusWork(heavy, focus), a.minutes, n => inFocus(n, focus), { newer, fill: a.fill }), kept: eased.kept };
 }
 
 export function buildStarterPlan(a: StarterAnswers): StarterPlan {
@@ -115,7 +117,7 @@ const nSets = (n: number) => `${n} ${n === 1 ? 'set' : 'sets'}`;
 function focusNotes(rs: FocusResult[], workouts: number, minutes: Minutes): string[] {
   return rs.map(r => {
     const name = focusName(r.focus), Name = name[0].toUpperCase() + name.slice(1);
-    if (r.why === 'added') return `${Name}: ${nSets(r.gain)} more across the ${workouts} workouts than the balanced plan (${r.sets} instead of ${r.balanced}).`;
+    if (r.why === 'added') return `${Name}: ${r.gain} more ${r.gain === 1 ? 'set' : 'sets'} across the ${workouts} workouts than the balanced plan (${r.sets} instead of ${r.balanced}).`;
     if (r.why === 'none') return `${Name}: no extra sets. ${minutes === 25 ? `With 3 exercises a workout, there's no room for an exercise just for ${name}` : `These workouts don't have an exercise just for ${name}`}${name === 'arms' ? '; rows, pulldowns and presses still work them' : name === 'shoulders' ? '; presses still work them' : ''}.`;
     if (r.why === 'cap') return `${Name}: no extra sets. You already do ${nSets(r.sets)}, and while you're new we cap each workout at 20 sets and each exercise at 4.`;
     return `${Name}: no extra sets. You already do ${nSets(r.sets)}, and more wouldn't fit your time.`;

@@ -87,7 +87,8 @@ const minutesOf = (slots: Slot[]) => estimateMinutes(slots.map(s => ({ sets: s.s
 /** Estimated minutes for a finished workout, warm-up included. Timed holds count as an ordinary set, not as 60 reps. */
 export const templateMinutes = (ex: TemplateEx[]) => estimateMinutes(ex.map(e => ({ sets: e[1], repMax: isTimed(e[0], e[3]) ? 15 : e[3] })));
 
-export type FitOpts = { newer?: boolean };
+/** `fill: false` keeps the base dose instead of adding sets to reach the picked time. Used only by scripts/sci-volume.ts (SCI-07). */
+export type FitOpts = { newer?: boolean; fill?: boolean };
 
 /** The goal's rep range for an exercise that isn't getting heavy sets. */
 export function goalRange(name: string, r: Range, goal: Goal): Range {
@@ -190,7 +191,7 @@ function fitDay(input: Slot[], lo: number, hi: number, keep: (name: string) => b
   }
   // Too short: add a set to the main lifts first, one pass at a time.
   const fixed = (e: Slot) => isTimed(e.name, rangeOf(e)[1]);
-  for (let guard = 0; guard < 40 && minutesOf(ex) < lo; guard++) {
+  for (let guard = 0; opts.fill !== false && guard < 40 && minutesOf(ex) < lo; guard++) {
     if (total() >= maxTotal) break;
     const open = ex.filter(e => !fixed(e) && e.sets < maxEach);
     if (!open.length) break;
