@@ -1,5 +1,5 @@
 // Hosted smoke test for one deployed release candidate (a Vercel preview or production deployment).
-// Read-only: it never writes data. Run by CI on every successful deployment; runs by hand too:
+// Read-only, except the starter-plan check (step 5), which needs SMOKE_WRITE=true and runs only on forgeload-dev. Run by CI on every successful deployment; runs by hand too:
 //   BASE_URL=https://... EXPECT_SHA=<commit> EXPECT_PROJECT=<supabase ref> node tests/smoke/hosted.cjs
 // Optional: SMOKE_EMAIL + SMOKE_PASSWORD (a disposable test account on the database this deployment uses) to sign in
 // and open every main screen; PROBE_DB=true to check the database schema the app needs (anonymous, zero rows read);
@@ -86,6 +86,14 @@ const RPC = { create_plan: { p_request_id: null, p_name: null, p_current: false,
       const t = await p.locator('main').innerText().catch(() => '');
       check(`Opens ${path}`, expect.test(t) && !bad.test(t), t.split('\n').filter(Boolean).slice(0, 3).join(' | '));
     }
+    // 5. Starter plan, written and removed again. Only with SMOKE_WRITE, only when this is the exact release candidate, and
+    // only on forgeload-dev: the server, the shipped JavaScript and the expected project must all say so.
+    const DEV = 'lwngtnwpycohbqimwqoh';
+    const mayWrite = !!SHA && version?.commit === SHA && [PROJECT, version?.supabaseProject, clientHosts[0]].every(x => x === DEV) && version?.environment !== 'production' && !p.url().includes('/login') && !!key;
+    if (env('SMOKE_WRITE') !== 'true') check('Starter plan on the hosted preview', 'skip', 'SMOKE_WRITE not set');
+    else if (!mayWrite) check('Starter plan on the hosted preview', false, 'not run: commit and forgeload-dev were not both confirmed');
+    else await require('./starterPlan.cjs')(p, { BASE, rest: `https://${DEV}.supabase.co/rest/v1`, key, check });
+    await p.goto(`${BASE}/settings`, { waitUntil: 'networkidle' });
     await p.getByRole('button', { name: /^Sign out$/ }).click().catch(() => {});
     await p.waitForTimeout(2500);
     check('Signs out', p.url().includes('/login'), p.url());

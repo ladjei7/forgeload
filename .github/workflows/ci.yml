@@ -1,5 +1,6 @@
 # Release gate (Phase 6). Every push and pull request runs the checks a change must pass before it may ship; every
-# successful Vercel deployment runs a read-only smoke test against that exact deployment.
+# successful Vercel deployment runs a smoke test against that exact deployment. It is read-only, except that on
+# previews (forgeload-dev) the disposable test account saves one starter plan, logs two sets and removes both again.
 #
 # Results are grouped the way the release decision uses them:
 #   1. Pure logic       lint, typecheck, unit tests (incl. the audit's 40 progression cases), production build
@@ -81,7 +82,7 @@ jobs:
     if: github.event_name != 'deployment_status'
     needs: logic
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -116,6 +117,13 @@ jobs:
           name: ux-audit-screens
           path: /tmp/uxa/gate-*.png
           if-no-files-found: ignore
+      # The rendered starter plans and swap previews (390 px, Chromium emulation), kept for review.
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sci-training-screens
+          path: /tmp/sci-shots/gate-*.png
+          if-no-files-found: ignore
 
   hosted:
     name: 4. Hosted smoke
@@ -140,10 +148,10 @@ jobs:
           PROBE_PRODUCTION: ${{ vars.PROBE_PRODUCTION }}
         run: |
           if [ "$IS_PRODUCTION" = "true" ]; then
-            # Production: identity, isolation and (only if enabled) the schema check. Never signs in.
+            # Production: identity, isolation and (only if enabled) the schema check. Never signs in, never writes.
             export EXPECT_PROJECT="$PROD_PROJECT" PROBE_DB="${PROBE_PRODUCTION:-false}"
           else
-            export EXPECT_PROJECT="$DEV_PROJECT" PROBE_DB=true SMOKE_EMAIL="$SMOKE_EMAIL_SECRET" SMOKE_PASSWORD="$SMOKE_PASSWORD_SECRET"
+            export EXPECT_PROJECT="$DEV_PROJECT" PROBE_DB=true SMOKE_WRITE=true SMOKE_EMAIL="$SMOKE_EMAIL_SECRET" SMOKE_PASSWORD="$SMOKE_PASSWORD_SECRET"
           fi
           node tests/smoke/hosted.cjs
       - uses: actions/upload-artifact@v4

@@ -116,6 +116,43 @@ function seedUxDistance() {
 // UX audit fixtures. "week": control plan with two workouts and four finished workouts: Sun Dec 6 23:30 Chicago time
 // (Dec 7 in UTC, so last week locally), Tue Dec 8, and two on Thu Dec 10. Tests fix the browser clock at Thu Dec 10
 // 18:00 Chicago. Variants add a weekly schedule: rest today, planned today, a missed day, or a workout in progress.
+// Training-science fixtures. The library here is the starter names as forgeload-dev has them (checked 27 Dec 2026): 40
+// exact, plus "Pull-Up", and only longer names for "Lateral Raise" and "Leg Curl". Kinds come from the app's own table.
+let STARTERS = [];
+function seedCatalog() {
+  db.exercises = db.exercises.filter(e => e.user_id !== null);
+  for (const e of STARTERS) db.exercises.push({ id: 'lib-' + e.name.toLowerCase().replace(/[^a-z0-9]+/g, '-'), name: e.name, user_id: null, tracking_type: e.tracking, equipment: e.equipment, mechanic: e.mechanic, load_convention: 'total', instructions: null, muscle_group: e.muscle, is_custom: false, aliases: [] });
+}
+async function loadStarters() {
+  const { MOVEMENTS } = await import('../../app/lib/movements.ts');
+  const real = { 'Lateral Raise': ['Dumbbell Lateral Raise'], 'Leg Curl': ['Lying Leg Curl', 'Seated Leg Curl'], 'Pull Up': ['Pull-Up'] };
+  const eq = (n, l) => (/Cable|Pulldown|Pushdown|Face Pull/.test(n) ? 'Cable' : /Pull|Plank/.test(n) && !/Assisted/.test(n) ? 'Bodyweight' : l === 1 ? 'Machine' : l === 2 ? 'Dumbbell' : 'Barbell');
+  STARTERS = Object.entries(MOVEMENTS).flatMap(([n, m]) => (real[n] ?? [n]).map(name => ({ name, muscle: m.muscle[0].toUpperCase() + m.muscle.slice(1), mechanic: m.heavy || m.role === 'lunge' ? 'compound' : 'isolation', equipment: eq(name, m.level),
+    tracking: name === 'Plank' ? 'duration' : name === 'Pull-Up' ? 'bodyweight_reps' : name === 'Assisted Pull-Up' ? 'assisted_reps' : 'weight_reps' })));
+  STARTERS.push({ name: 'Machine Lateral Raise', muscle: 'Shoulders', mechanic: 'isolation', equipment: 'Machine', tracking: 'weight_reps' });
+}
+/** sci: no plan yet. sci-custom: the person has their own "Plank" logged as weight x reps, and the library has none. */
+function seedSci(variant) {
+  seed('control'); db.workout_plans = []; db.workout_days = []; db.plan_exercises = []; db.exercises = []; seedCatalog();
+  const plan = days => { db.workout_plans.push({ id: 'p1', name: 'Science plan', is_active: true, created_at: '2026-01-01T00:00:00Z', user_id: 'u1' });
+    days.forEach(([name, ex], i) => { db.workout_days.push({ id: `d${i + 1}`, plan_id: 'p1', day_name: name, sort_order: i, user_id: 'u1' });
+      ex.forEach(([id, n, sets, lo, hi], j) => db.plan_exercises.push({ id, workout_day_id: `d${i + 1}`, exercise_name: n, exercise_id: db.exercises.find(e => e.name === n)?.id ?? null, target_sets: sets, rep_min: lo, rep_max: hi, sort_order: j, user_id: 'u1' })); }); };
+  const done = (i, at, day, pe, n, lo, hi, w, reps) => { const S = `s-${i}`, L = `dddddddd-0000-4000-8000-0000000000${String(i).padStart(2, '0')}`; const start = new Date(+new Date(at) - 45 * 60000).toISOString();
+    db.workout_sessions.push({ id: S, workout_day_id: day, session_date: at.slice(0, 10), started_at: start, completed_at: at, is_deload: false, day_name: day === 'd1' ? 'Lower A' : 'Lower B', user_id: 'u1', created_at: start });
+    db.exercise_logs.push({ id: L, workout_session_id: S, exercise_name: n, exercise_id: db.exercises.find(e => e.name === n)?.id ?? null, plan_exercise_id: pe, sort_order: 0, target_sets: reps.length, target_rep_min: lo, target_rep_max: hi, effort: null, user_id: 'u1' });
+    reps.forEach((r, k) => db.exercise_sets.push({ id: `ss-${i}-${k}`, exercise_log_id: L, set_number: k + 1, reps: r, weight: w, rir: null, set_type: 'working', skipped: false, completed: true, user_id: 'u1' })); };
+  if (variant === 'custom') { db.exercises = db.exercises.filter(e => e.name !== 'Plank'); db.exercises.push({ id: 'mine-plank', name: 'Plank', user_id: 'u1', tracking_type: 'weight_reps', equipment: 'Other', mechanic: null, load_convention: 'total', instructions: null, muscle_group: 'Other', is_custom: true, aliases: [] }); }
+  if (variant === 'jobs' || variant === 'jobs19') { // the same lift at two rep ranges on two days (SCI-02)
+    const [n, A, B] = variant === 'jobs' ? ['Leg Press', [8, 12, 140, [12, 12, 12]], [4, 6, 180, [6, 6, 6]]] : ['Machine Shoulder Press', [6, 10, 90, [10, 10, 10]], [8, 12, 70, [10, 9, 8]]];
+    plan([['Lower A', [['pA', n, 3, A[0], A[1]], ['pA2', 'Machine Chest Press', 3, 8, 12]]], ['Lower B', [['pB', n, 3, B[0], B[1]], ['pB2', 'Machine Chest Press', 3, 8, 12]]]]);
+    done(1, '2026-12-01T18:00:00Z', 'd1', 'pA', n, ...A); done(2, '2026-12-04T18:00:00Z', 'd2', 'pB', n, ...B);
+  }
+  if (variant === 'swaps') { // three preferred swaps of the only two hinges; plus a plank to replace
+    plan([['Lower A', [['r1', 'Romanian Deadlift', 3, 6, 10], ['r2', 'Leg Press', 3, 8, 12], ['r3', 'Plank', 2, 30, 60]]], ['Lower B', [['r4', 'Romanian Deadlift', 4, 6, 10], ['r5', 'Hack Squat', 3, 8, 12], ['r6', 'Standing Calf Raise', 3, 10, 15]]]]);
+    const end = n => ({ id: db.exercises.find(e => e.name === n).id, name: n });
+    for (const d of [2, 9, 16]) db.user_events.push({ id: `ev${d}`, user_id: 'u1', kind: 'swap', payload: { from: end('Romanian Deadlift'), to: end('Leg Extension'), reason: 'prefer', scope: 'today' }, created_at: new Date(Date.now() - d * 864e5).toISOString() });
+  }
+}
 function seedWeek(variant) {
   seed('control');
   db.workout_days.push({ id: 'd2', plan_id: 'p1', day_name: 'Control B', sort_order: 1, user_id: 'u1' });
@@ -301,7 +338,7 @@ const DEFAULTS = {
   workout_plans: () => ({ created_at: now(), is_active: false }),
 };
 
-http.createServer((req, res) => {
+const server = http.createServer((req, res) => {
   const h = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*', 'Access-Control-Allow-Methods': '*', 'Access-Control-Expose-Headers': '*', 'Content-Type': 'application/json' };
   if (req.method === 'OPTIONS') { res.writeHead(204, h); return res.end(); }
   let body = ''; req.on('data', c => body += c); req.on('end', () => {
@@ -315,7 +352,7 @@ http.createServer((req, res) => {
     if (u.pathname === '/__reqs') { if (req.method === 'DELETE') { reqLog.length = 0; return send(200, []); } return send(200, reqLog); }
     if (u.pathname === '/__fail') { failWrites = u.searchParams.get('on') === '1'; return send(200, { failWrites }); }
     if (failWrites && u.pathname.startsWith('/rest/v1/') && ['POST', 'PATCH', 'DELETE'].includes(req.method) && !u.pathname.includes('/rpc/')) return send(503, { message: 'Service Unavailable' });
-    if (u.pathname === '/__reset') { const sd = u.searchParams.get('seed') || 'fl01'; if (sd === 'two') seedTwo(); else if (sd === 'ux') seedUx(); else if (sd === 'uxlegacy') seedUxLegacy(); else if (sd === 'uxremoved') seedUxRemoved(false); else if (sd === 'uxremovedmix') seedUxRemoved(true); else if (sd === 'uxpullup') seedUxPullup(); else if (sd === 'uxdistance') seedUxDistance(); else if (sd.startsWith('week')) seedWeek(sd.split('-')[1] || 'rotation'); else if (sd === 'overnight') seedOvernight(); else if (sd === 'progress') seedProgress(); else if (sd === 'long') seedLong(); else seed(sd); reqLog.length = 0; pushCalls.length = 0; delays = []; fails = []; rpcCalls.length = 0; return send(200, { ok: true }); }
+    if (u.pathname === '/__reset') { const sd = u.searchParams.get('seed') || 'fl01'; if (sd === 'two') seedTwo(); else if (sd === 'ux') seedUx(); else if (sd === 'uxlegacy') seedUxLegacy(); else if (sd === 'uxremoved') seedUxRemoved(false); else if (sd === 'uxremovedmix') seedUxRemoved(true); else if (sd === 'uxpullup') seedUxPullup(); else if (sd === 'uxdistance') seedUxDistance(); else if (sd.startsWith('week')) seedWeek(sd.split('-')[1] || 'rotation'); else if (sd.startsWith('sci')) seedSci(sd.split('-')[1]); else if (sd === 'overnight') seedOvernight(); else if (sd === 'progress') seedProgress(); else if (sd === 'long') seedLong(); else seed(sd); reqLog.length = 0; pushCalls.length = 0; delays = []; fails = []; rpcCalls.length = 0; return send(200, { ok: true }); }
     UID = uidFrom(req.headers.authorization) || 'anon';
     if (u.pathname === '/__push') return send(200, pushCalls);
     if (u.pathname.startsWith('/auth/v1/token')) {
@@ -338,7 +375,8 @@ http.createServer((req, res) => {
     } }
     return handle(req, res, u, body, send, null);
   });
-}).listen(54321, () => console.log('pgmock up'));
+});
+loadStarters().then(() => server.listen(54321, () => console.log('pgmock up')));
 
 // Plan RPCs (migration 024). NO_PLAN_RPC=1: behave like a database without them.
 function rpc(name, a, send) {
