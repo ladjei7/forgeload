@@ -88,6 +88,13 @@ export function historyUnavailable(rx: Prescription, profile: ExerciseProfile): 
     details: [] };
 }
 
+/** The exercise's details didn't load and its range could be reps or seconds: no number, and why (SCI-01). */
+export function measureUnknown(rx: Prescription, profile: ExerciseProfile): Recommendation {
+  return { ...historyUnavailable(rx, profile), version: 'unknown-measure',
+    short: 'Exercise details didn’t load: no target this time.',
+    reason: `Forgeload couldn’t load whether ${rx.repMin}-${rx.repMax} means reps or seconds for this exercise, so there is no target this time. Log as usual, or reload to try again.` };
+}
+
 export type Best = { weight: number; reps: number }; // stored pounds; reps = seconds for timed kinds
 /**
  * The best set so far for each exercise in today's workout (by identity, every block of it counts), using the

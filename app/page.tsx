@@ -15,6 +15,7 @@ import { storedPlanId } from './lib/currentPlan';
 import { summarize, compactTarget, compactLast, weekDots, weekStart, todayIndex, estimateMinutes, rotationPosition, type ExSummary, type HistEntry, type PlanExLite } from './lib/homeSummary';
 import { buildProfile, type ExerciseSettings } from './lib/engine';
 import { exerciseKey } from './lib/engine/fromDb';
+import { trackingOr, measureUnclear } from './lib/movements';
 
 type Recent = { id: string; dayName: string; completedAt: string; sets: number };
 type Home = {
@@ -111,8 +112,8 @@ export default function HomePage() {
                 .map(r => [r.exercise_key, { weightStepLb: r.weight_step_lb == null ? null : Number(r.weight_step_lb), restSeconds: r.rest_seconds } as ExerciseSettings]));
               const u = getUnit();
               const profileFor = (p: PlanExLite) => { const m = p.exerciseId ? metaById.get(p.exerciseId) : undefined;
-                return buildProfile(m ? { tracking: m.tracking_type, load: m.load_convention, equipment: m.equipment, mechanic: m.mechanic } : null, u, settingsByKey.get(exerciseKey({ exercise_id: p.exerciseId, exercise_name: p.name }))); };
-              h.next = { dayName: next.day_name, exercises: summarize(planEx, entries, u, profileFor, histRead.failed), pos: rotationPosition(dayList.map(d => d.id), next.id), minutes: estimateMinutes(planEx), histFailed: histRead.failed };
+                const tracking = trackingOr(m?.tracking_type, p.name); return buildProfile(m || tracking ? { tracking, load: m?.load_convention, equipment: m?.equipment, mechanic: m?.mechanic } : null, u, settingsByKey.get(exerciseKey({ exercise_id: p.exerciseId, exercise_name: p.name }))); };
+              h.next = { dayName: next.day_name, exercises: summarize(planEx, entries, u, profileFor, histRead.failed, p => measureUnclear({ linked: !!p.exerciseId, tracking: metaById.get(p.exerciseId ?? '')?.tracking_type, name: p.name, max: p.repMax })), pos: rotationPosition(dayList.map(d => d.id), next.id), minutes: estimateMinutes(planEx), histFailed: histRead.failed };
             }
             else h.emptyPlan = true;
           } else h.emptyPlan = true;

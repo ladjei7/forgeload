@@ -11,7 +11,8 @@ import { type PrevSet } from '../lib/progression';
 import { recommend, buildProfile, headline, stepText, stepProblem, type Recommendation, type ExerciseSettings, type PastSession } from '../lib/engine';
 import { restoreRest, type Rest } from '../lib/restTimer';
 import { loadLiveHistory, loadBestRows } from '../lib/historyQuery';
-import { liveHistory, bestSoFar, sameExercise, historyUnavailable, type Best } from '../lib/liveHistory';
+import { liveHistory, bestSoFar, sameExercise, historyUnavailable, measureUnknown, type Best } from '../lib/liveHistory';
+import { trackingOr, measureUnclear } from '../lib/movements';
 import { measureOf, bestOf, better, setText, countsForRecords, unloggable, unloggableReason } from '../lib/measure';
 import { exerciseKey } from '../lib/engine/fromDb';
 import { pickCheckIns, recentlySwappedIn, SWAP_DAYS, type CheckInReason } from '../lib/effortCheckIns';
@@ -253,7 +254,7 @@ export default function LogPage() {
       for (const ex of list) if (live.prev[ex.id]) prevMap[ex.id] = { sets: live.prev[ex.id]! };
       lastEff = live.lastEffortAt;
       // The record to beat: measured the exercise's own way (less assistance, longer holds...). Unknown if unread.
-      bests = bestRead.failed ? {} : bestSoFar(list, bestRead.rows, b => measureOf(b.exercise_id ? trackingById[b.exercise_id] : null,
+      bests = bestRead.failed ? {} : bestSoFar(list, bestRead.rows, b => measureOf(trackingOr(b.exercise_id ? trackingById[b.exercise_id] : null, b.exercise_name),
         bestRead.rows.filter(r => sameExercise(b, r)).flatMap(r => r.exercise_sets ?? [])));
       bestRows.current = bestRead.failed ? null : bestRead.rows;
       setHistory(failed ? {} : live.sessions);
@@ -499,16 +500,19 @@ export default function LogPage() {
   // Progression engine: one target per exercise (never throws; see app/lib/engine).
   const profiles = useMemo(() => Object.fromEntries(exercises.map(ex => {
     const m = ex.exercise_id ? meta[ex.exercise_id] : undefined;
-    return [ex.id, buildProfile(m ? { tracking: m.tracking, equipment: m.equipment, load: m.load, mechanic: m.mechanic } : null, unit, exSettings[exerciseKey(ex)])];
+    const tracking = trackingOr(m?.tracking, ex.exercise_name); // no link, or details that didn't load: a known hold is still seconds
+    return [ex.id, buildProfile(m || tracking ? { tracking, equipment: m?.equipment, load: m?.load, mechanic: m?.mechanic } : null, unit, exSettings[exerciseKey(ex)])];
   })), [exercises, meta, unit, exSettings]);
   const targets = useMemo(() => {
     const t: Record<string, Recommendation> = {};
     for (const ex of exercises) {
       const rx = { sets: ex.target_sets, repMin: ex.rep_min, repMax: ex.rep_max };
-      t[ex.id] = histFailed ? historyUnavailable(rx, profiles[ex.id]) : recommend(history[ex.id] ?? [], rx, profiles[ex.id]);
+      t[ex.id] = histFailed ? historyUnavailable(rx, profiles[ex.id])
+        : measureUnclear({ linked: !!ex.exercise_id, tracking: meta[ex.exercise_id ?? '']?.tracking, name: ex.exercise_name, max: ex.rep_max }) ? measureUnknown(rx, profiles[ex.id])
+        : recommend(history[ex.id] ?? [], rx, profiles[ex.id]);
     }
     return t;
-  }, [exercises, history, profiles, histFailed]);
+  }, [exercises, history, profiles, histFailed, meta]);
 
   // Effort check-ins. Recent plan swaps come from the behavior log (best effort: none if it can't load).
   useEffect(() => { void loadEvents(SWAP_DAYS).then(ev => setRecentSwapIds(recentlySwappedIn(ev))); }, []);
@@ -916,7 +920,7 @@ export default function LogPage() {
     // Summary. Volume is plain weight x reps; it is not a measure of strength or muscle gain.
     let sets = 0, volume = 0, volumeUnknown = false;
     const unknownLifts = new Set<string>();
-    const kindOf = (ex: PlanEx, rs: SetRow[]) => measureOf(trackingOf(ex.exercise_id), rs.filter(r => r.done).map(r => ({ weight: parseFloat(r.weight) || 0 })));
+    const kindOf = (ex: PlanEx, rs: SetRow[]) => measureOf(trackingOr(trackingOf(ex.exercise_id), ex.exercise_name), rs.filter(r => r.done).map(r => ({ weight: parseFloat(r.weight) || 0 })));
     const prs: Summary['prs'] = [];
     // Every saved set counts exactly once (by set id): sets in blocks, plus any shown under "Also saved in this workout".
     // A lift done in two blocks is ONE exercise with one best set to compare (FL-01).
@@ -952,7 +956,7 @@ export default function LogPage() {
     const orphanWeights: Record<string, { weight: number }[]> = {};
     const countedBefore = counted.size;
     for (const o of orphans) {
-      const key = orphanKey(o), tracking = o.tracking ?? trackingOf(o.exerciseId);
+      const key = orphanKey(o), tracking = trackingOr(o.tracking ?? trackingOf(o.exerciseId), o.name);
       orphanTracking[key] ??= tracking; (orphanWeights[key] ??= []).push(...o.sets.map(x => ({ weight: x.weight })));
       const weighted = measureOf(tracking, o.sets) === 'load';
       for (const x of o.sets) add(key, o.name, x.weight, x.reps, x.id, null, weighted, !tracking && unknownType(o.exerciseId));
@@ -966,7 +970,7 @@ export default function LogPage() {
       // A lift with sets in a block is measured as before; a lift with only older sets (or both) also uses those sets'
       // tracking and weights, so a lift seen only under "Also saved" is never misread as bodyweight.
       const kind = ex && !orphanWeights[key] ? kindOf(ex, rows[ex.id] ?? [])
-        : measureOf(trackingOf(ex?.exercise_id) ?? orphanTracking[key] ?? null,
+        : measureOf(trackingOr(trackingOf(ex?.exercise_id) ?? orphanTracking[key], lift.name),
           [...(ex ? (rows[ex.id] ?? []).filter(r => r.done).map(r => ({ weight: parseFloat(r.weight) || 0 })) : []), ...(orphanWeights[key] ?? [])]);
       // The type was unknown when the best so far was judged (guessed from weights) and is known now: judge it again,
       // from the same earlier sets, the exercise's own way. If those sets weren't read, the best can't be verified:
