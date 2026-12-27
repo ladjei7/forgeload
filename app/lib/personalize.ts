@@ -1,7 +1,7 @@
 // Starter-plan personalization beyond equipment comfort: areas to go easy on, and focus areas.
 // Plain lookup tables, pure functions (unit tested). Runs after applyComfort, before the plan is saved.
 // Names are template names or names already used by comfort.ts; all resolve to reviewed library exercises.
-import type { PlanTemplate } from './templates';
+import type { PlanTemplate } from './templates.ts';
 
 export type Area = 'shoulders' | 'lower_back' | 'knees' | 'wrists' | 'elbows' | 'hips' | 'ankles' | 'neck';
 export type Focus = 'legs' | 'chest_back' | 'arms' | 'shoulders';

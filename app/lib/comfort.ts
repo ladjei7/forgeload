@@ -1,7 +1,7 @@
 // Comfort-aware starter plans for the real app. Plain lookup tables, no scoring.
 // The user's answer only picks which version of each exercise a starter plan begins with. Every exercise stays available to swap in later.
 // Names below are the exact library names (RepDB free tier, imported) so they resolve without guessing.
-import type { PlanTemplate } from './templates';
+import type { PlanTemplate } from './templates.ts';
 
 export type Comfort = 'machines' | 'mixed' | 'all' | 'unsure';
 type Level = 1 | 2 | 3; // 1 machines and cables, 2 dumbbells and bodyweight, 3 barbells and hanging bodyweight

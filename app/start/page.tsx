@@ -3,14 +3,15 @@ import { Suspense, useEffect, useState, type ReactNode } from 'react';
 import { Icon, LevelBars } from '../components/ui';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { TEMPLATES, forExperience, blurbFor } from '../lib/templates';
-import { recommendPlan, tailorTemplate, fitToTime, GOAL_NOTE, TIME_NOTE, type Experience, type Goal, type Minutes } from '../lib/recommend';
+import { TEMPLATES, blurbFor } from '../lib/templates';
+import { recommendPlan, GOAL_NOTE, TIME_NOTE, type Experience, type Goal, type Minutes } from '../lib/recommend';
+import { buildStarterPlan } from '../lib/starterPlan';
 import { createPlanFromTemplate } from '../lib/applyTemplate';
-import { applyComfort, type Comfort } from '../lib/comfort';
+import { type Comfort } from '../lib/comfort';
 import { supabase } from '../lib/supabase';
 import { getOwn, getOwnJson, setOwn, ACCOUNT } from '../lib/deviceStore';
 import { pickCurrent, storedPlanId } from '../lib/currentPlan';
-import { applyAreas, applyFocus, inFocus, detectAreas, AREAS, FOCUSES, type Focus } from '../lib/personalize';
+import { detectAreas, AREAS, FOCUSES, type Focus } from '../lib/personalize';
 import { getUnit, setUnitLocal, type Unit } from '../lib/units';
 import { savePrefs } from '../lib/prefs';
 
@@ -170,18 +171,10 @@ function StartFlow({ change }: { change: boolean }) {
   const done = step >= STEPS.length;
   const rec = days && exp ? recommendPlan(days, exp) : null;
   const chosenId = picked || rec?.primary || '';
-  const found = TEMPLATES.find(t => t.id === chosenId);
-  const base = found && exp ? forExperience(found, exp) : found;
-  const adapted = base && comfort ? applyComfort(base, comfort) : null;
-  // Order: experience, comfort (which version of each lift), goal and time (what fits), then areas to
-  // go easy on (so the note only talks about exercises that are really in the plan), then focus.
   const newer = exp === 'new' || exp === 'brand_new';
-  const tailored = adapted && goal && mins ? tailorTemplate(adapted.tpl, goal, mins, { newer }) : null;
-  const gentle = tailored ? applyAreas(tailored, areas) : null;
-  const focused = gentle ? applyFocus(gentle.tpl, focus) : null;
-  // Swaps and focus sets change the length a little: one last pass keeps every workout in the picked time.
-  const tpl = focused && mins ? fitToTime(focused.tpl, mins as Minutes, n => inFocus(n, focus), { newer }) : null;
-  const insteadOf = (name: string) => gentle?.swapped?.[name] ?? adapted?.swapped[name];
+  const built = days && exp && goal && mins && comfort
+    ? buildStarterPlan({ days, experience: exp, goal, minutes: mins, comfort, focus, areas, templateId: chosenId }) : null;
+  const tpl = built?.tpl ?? null;
 
   function answer(setter: () => void) { setter(); setPicked(''); setTimeout(() => setStep(s => s + 1), 180); }
 
@@ -284,9 +277,9 @@ function StartFlow({ change }: { change: boolean }) {
             <p><span className="font-semibold text-fl-tx">Why this split. </span>{rec.why}</p>
             <p><span className="font-semibold text-fl-tx">Your goal. </span>{GOAL_NOTE[goal as Goal]}</p>
             <p><span className="font-semibold text-fl-tx">Your time. </span>{newer && mins === 75 ? 'Every exercise, about an hour with warm-up. While you\'re new we cap it at about 20 sets a workout: recovery matters more than extra sets, so use the spare time for longer rests.' : TIME_NOTE[mins as Minutes]}</p>
-            {adapted && adapted.notes.length > 0 && <p><span className="font-semibold text-fl-tx">Your comfort. </span>{adapted.notes.join(' ')}</p>}
-            {focused && focused.notes.length > 0 && <p><span className="font-semibold text-fl-tx">Your focus. </span>{focused.notes.join(' ')}</p>}
-            {gentle && gentle.notes.length > 0 && <p><span className="font-semibold text-fl-tx">Going easy. </span>{gentle.notes.join(' ')}</p>}
+            {built && built.comfortNotes.length > 0 && <p><span className="font-semibold text-fl-tx">Your comfort. </span>{built.comfortNotes.join(' ')}</p>}
+            {built && built.focusNotes.length > 0 && <p><span className="font-semibold text-fl-tx">Your focus. </span>{built.focusNotes.join(' ')}</p>}
+            {built && built.areaNotes.length > 0 && <p><span className="font-semibold text-fl-tx">Going easy. </span>{built.areaNotes.join(' ')}</p>}
           </div>
           <div className="mb-4 space-y-3">
             {tpl.days.map((d, i) => (
@@ -295,7 +288,7 @@ function StartFlow({ change }: { change: boolean }) {
                   <span className="font-semibold">{d.name}</span><span className="text-sm text-fl-tx2">{d.exercises.length} exercises</span>
                 </summary>
                 <ul className="mt-2 space-y-1 text-sm">
-                  {d.exercises.map((e, j) => <li key={j} className="flex justify-between gap-3"><span>{e[0]}{insteadOf(e[0]) && <span className="block text-xs text-fl-tx2">Instead of {insteadOf(e[0])}</span>}</span><span className="shrink-0 text-fl-tx2">{e[1]} × {e[2]}-{e[3]}</span></li>)}
+                  {d.exercises.map((e, j) => <li key={j} className="flex justify-between gap-3"><span>{e[0]}{built?.insteadOf(e[0]) && <span className="block text-xs text-fl-tx2">Instead of {built.insteadOf(e[0])}</span>}</span><span className="shrink-0 text-fl-tx2">{e[1]} × {e[2]}-{e[3]}</span></li>)}
                 </ul>
               </details>
             ))}
