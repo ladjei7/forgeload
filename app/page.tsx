@@ -98,7 +98,7 @@ export default function HomePage() {
               const planEx = byDay.get(next.id) ?? [];
               // Last performance for these exercises, from COMPLETED sessions only (same source the workout screen uses).
               const exIds = planEx.map(e => e.exerciseId).filter(Boolean).join(',');
-              const blocks = planEx.map((e, i) => ({ id: e.id ?? `plan-${i}`, exercise_name: e.name, exercise_id: e.exerciseId }));
+              const blocks = planEx.map((e, i) => ({ id: e.id ?? `plan-${i}`, exercise_name: e.name, exercise_id: e.exerciseId, rep_min: e.repMin, rep_max: e.repMax }));
               const [histRead, { data: metaRows }, settingsRes] = await Promise.all([
                 loadLiveHistory(blocks), // newest logs per exercise, same query and order as the workout screen
                 exIds ? supabase.from('exercises').select('id, tracking_type, load_convention, equipment, mechanic').in('id', exIds.split(',')) : Promise.resolve({ data: [] }),

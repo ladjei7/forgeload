@@ -3,7 +3,7 @@
 // One rule for which past logs belong to an exercise, one newest-first order with deterministic ties, and one
 // per-block split (a lift done twice in a workout learns each block from its own past block, FL-01). The query
 // side (historyQuery.ts) asks for the newest logs of each exercise; nothing here depends on the order rows arrive.
-import { historyForBlock, identityOf, normalizeName, type Occ } from './occurrence.ts';
+import { blockOfLog, historyForBlock, identityOf, normalizeName, type Occ } from './occurrence.ts';
 import { bestOf, countsForRecords, type MeasureKind } from './measure.ts';
 import { toSessions, type DbLog } from './engine/fromDb.ts';
 import { show, type Unit } from './units.ts';
@@ -21,7 +21,8 @@ export type LiveRow = {
   target_sets?: number | null; target_rep_min?: number | null; target_rep_max?: number | null;
   workout_sessions: Sess | Sess[] | null; exercise_sets: LiveSet[] | null;
 };
-export type Block = Occ; // { id, exercise_name, exercise_id }
+/** A block of today's workout. With its range, history from another workout's different job for the same lift is kept apart. */
+export type Block = Occ & { rep_min?: number | null; rep_max?: number | null };
 export type PrevLine = { reps: number; weight: number };
 
 const one = <T,>(x: T | T[] | null | undefined): T | null => (Array.isArray(x) ? x[0] ?? null : x ?? null);
@@ -59,6 +60,28 @@ export function newestFirst<R extends LiveRow>(rows: R[]): R[] {
 
 const counts = (s: LiveSet) => !s.skipped && s.reps > 0 && s.set_type !== 'warmup' && s.set_type !== 'drop';
 
+/**
+ * The same lift can have two different jobs in one plan: Leg Press 3x8-12 on one day and 3x4-6 on another (SCI-02). Each
+ * job learns from its own past:
+ *   - logs from this very block count, whatever range they were done at. If the person has edited this block to a range that
+ *     doesn't overlap, the latest one still says "review": nothing older is searched for behind it;
+ *   - logs from other days count when they were done at exactly today's range (the same job: a beginner's bench press three
+ *     times a week still moves up every visit). So do old logs with no stored range;
+ *   - logs from another block at another range are set aside, as long as something above is usable. If nothing is, they are
+ *     used as before: an overlapping range carries over, a different one asks for a fresh start.
+ * Applied before the engine's own limit on how far back it looks. `aside` is the newest set-aside workout, when it is newer
+ * than the one used, so the explanation can say why it was passed over.
+ */
+export function sameJob<R extends LiveRow>(b: Block, rows: R[]): { rows: R[]; aside: R | null; borrowed: boolean } {
+  if (!b.rep_min || !b.rep_max || !rows.length) return { rows, aside: null, borrowed: false };
+  const usable = (r: R) => !one(r.workout_sessions)?.is_deload && (r.exercise_sets ?? []).some(counts);
+  const own = (r: R) => blockOfLog(r, [b]) === b.id;
+  const mine = rows.filter(r => own(r) || !r.target_rep_min || !r.target_rep_max || (r.target_rep_min === b.rep_min && r.target_rep_max === b.rep_max));
+  if (!mine.some(usable)) return { rows, aside: null, borrowed: rows.some(usable) };
+  const from = mine.findIndex(usable), newest = rows.find(usable) ?? null;
+  return { rows: mine, aside: newest && newest !== mine[from] && !mine.includes(newest) ? newest : null, borrowed: false };
+}
+
 export type LiveHistory = {
   sessions: Record<string, PastSession[]>;   // by block id, newest first, in the person's unit
   prev: Record<string, PrevLine[] | null>;   // by block id: last non-deload session's working sets, in set order
@@ -70,8 +93,12 @@ export function liveHistory(blocks: Block[], rows: LiveRow[], unit: Unit): LiveH
   const ordered = newestFirst(rows);
   const out: LiveHistory = { sessions: {}, prev: {}, lastEffortAt: {} };
   for (const b of blocks) {
-    const mine = historyForBlock(b, blocks, ordered.filter(r => sameExercise(b, r)));
-    out.sessions[b.id] = toSessions(mine as unknown as DbLog[], unit);
+    const { rows: mine, aside, borrowed } = sameJob(b, historyForBlock(b, blocks, ordered.filter(r => sameExercise(b, r))));
+    const past = toSessions(mine as unknown as DbLog[], unit);
+    // What the engine needs to explain its choice: a newer workout passed over, or a start taken from another workout.
+    const first = past.findIndex(s => !s.isDeload && s.sets.some(x => !x.skipped && x.reps > 0));
+    if (first >= 0) past[first] = { ...past[first], ...(aside ? { aside: { at: completedAt(aside), repMin: aside.target_rep_min!, repMax: aside.target_rep_max! } } : {}), ...(borrowed ? { otherBlock: true } : {}) };
+    out.sessions[b.id] = past;
     const latest = mine.find(r => !one(r.workout_sessions)?.is_deload && (r.exercise_sets ?? []).some(counts));
     out.prev[b.id] = latest ? [...(latest.exercise_sets ?? [])].filter(counts).sort((x, y) => x.set_number - y.set_number).map(x => ({ reps: x.reps, weight: show(x.weight, unit) })) : null;
     const asked = ordered.find(r => r.effort && sameExercise(b, r));

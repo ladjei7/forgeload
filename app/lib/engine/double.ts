@@ -17,7 +17,7 @@ import { stepFrom, stepText, trim } from './loading.ts';
 import { restFor } from './rest.ts';
 import type { ExerciseProfile, PastSession, Prescription, ProgressionStrategy, Recommendation } from './types.ts';
 
-export const DOUBLE_VERSION = 'double-4'; // 4: targets ordered high to low; 3: exact custom steps, realized assistance change, timed first-time wording
+export const DOUBLE_VERSION = 'double-4'; // the rule itself is unchanged since 4 (which past workouts it sees is lib/liveHistory). 4: targets ordered high to low; 3: exact custom steps, realized assistance change, timed first-time wording
 
 /** Per-set targets while holding the weight. Exported for tests. */
 export function holdTargets(prev: number[], rx: Prescription, add: number = RULES.progression.repsAddedPerSession, by = 1): number[] {
@@ -67,6 +67,11 @@ export function recommendDouble(sessions: PastSession[], rx: Prescription, p: Ex
 
   if (!comparable(latest, rx)) {
     const prx = latest.prescription!;
+    if (latest.otherBlock) // not an edit: the same lift, done for other reps in another workout
+      return { ...base, action: 'review', weight: null, repsBySet: null, basedOn,
+        short: `First time at ${rx.repMin}-${rx.repMax} here: pick today's weight.`,
+        reason: `You did this at ${prx.repMin}-${prx.repMax} in another workout${when ? ` (${when})` : ''}. That weight doesn't carry over to ${rx.repMin}-${rx.repMax}, so pick today's weight. Next time this workout builds on what you log here.`,
+        details: [p.load === 'external' ? `Not sure? Start light and go up a little each set until ${rx.repMax} ${what} feels hard but clean.` : `Aim for ${rx.repMin}-${rx.repMax} clean ${what}.`] };
     return { ...base, action: 'review', weight: null, repsBySet: null, basedOn,
       short: `No reliable target: your range changed (${prx.repMin}-${prx.repMax} to ${rx.repMin}-${rx.repMax}).`,
       reason: `Your range changed from ${prx.repMin}-${prx.repMax} to ${rx.repMin}-${rx.repMax}, so last time's weight doesn't carry over. Pick today's weight.`,
@@ -86,6 +91,8 @@ export function recommendDouble(sessions: PastSession[], rx: Prescription, p: Ex
   const planned = done.slice(0, rx.sets);
   const lastLine = `Last time${when ? ` (${when})` : ''}: ${W > 0 || p.load === 'external' ? `${w(W)} × ` : ''}${reps(logged)}${p.perDumbbell && W > 0 ? (p.equipmentLabel === 'kettlebells' ? ' (per kettlebell)' : ' (per dumbbell)') : ''}.`;
   const details: string[] = [lastLine, ...read.notes];
+  if (latest.aside) details.push(`Your ${date(latest.aside.at)} workout did this for ${latest.aside.repMin}-${latest.aside.repMax} ${what}, a different job, so it keeps its own target.`);
+  if (latest.otherBlock && latest.prescription && (latest.prescription.repMin !== rx.repMin || latest.prescription.repMax !== rx.repMax)) details.push(`That was in another workout, at ${latest.prescription.repMin}-${latest.prescription.repMax}. From next time this one follows its own numbers.`);
   const allTop = done.length >= rx.sets && planned.every(r => r >= rx.repMax);
 
   if (allTop) {

@@ -26,7 +26,7 @@ export function lastSets(hist: HistEntry[], ex: { name: string; exerciseId: stri
  * `failed`: past workouts could not be read, so no target is guessed.
  */
 export function summarize(plan: PlanExLite[], hist: HistEntry[], unit: Unit = 'lb', profileFor: (p: PlanExLite) => ExerciseProfile = () => buildProfile(null, unit), failed = false, unclear: (p: PlanExLite) => boolean = () => false): ExSummary[] {
-  const blocks = plan.map((p, i) => ({ id: p.id ?? `plan-${i}`, exercise_name: p.name, exercise_id: p.exerciseId }));
+  const blocks = plan.map((p, i) => ({ id: p.id ?? `plan-${i}`, exercise_name: p.name, exercise_id: p.exerciseId, rep_min: p.repMin, rep_max: p.repMax }));
   const live = liveHistory(blocks, toLiveRows(hist), unit);
   return plan.map((p, i) => {
     const id = blocks[i].id;
