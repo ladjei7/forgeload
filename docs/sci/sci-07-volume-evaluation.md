@@ -1,6 +1,8 @@
 # SCI-07: does filling the picked time give people too much volume?
 
-**Decision: defaults are unchanged in this PR.** The numbers below show the concern is real for sessions over 60 minutes, and small everywhere else. They don't show that a lower dose works better for Forgeload's users, and nobody has measured completion or recovery. A change needs the pilot at the end, or an explicit product decision.
+**Decided on 2026-12-27 by the product owner: keep the volume defaults.** This evaluation is accepted. The optional extra sets pilot below is a separate future product experiment, not part of this PR, and there is no universal volume cap.
+
+**Why:** The numbers below show the concern is real for sessions over 60 minutes, and small everywhere else. They don't show that a lower dose works better for Forgeload's users, and nobody has measured completion or recovery. A change needs the pilot at the end.
 
 ## What the app does
 
@@ -58,15 +60,15 @@ P07 most fractional sets for one muscle in one workout: 17.5 now, 11 at base dos
 | Would base dose cost anything? | Possibly. It takes P07 from 143 sets a week to 100, and P06's chest from 12 to 9, below the ACSM reference. More volume does help on average, and this person asked for long sessions. | Against a silent cut |
 | Is the beginner case a volume problem? | Mostly cadence. P10 was 120 sets a week only because the text pointed at six visits. Agreeing on four (SCI-08) makes it 80 with the same workouts. | Fixed under SCI-08 |
 
-## Options, if you want to act
+## Options considered
 
-1. **Keep it (this PR).** Honest and unchanged, but long sessions stay set-heavy.
+1. **Keep it. Chosen.** Honest and unchanged, but long sessions stay set-heavy.
 2. **Base dose for over 60 minutes, with the extra sets shown as optional.** Best fit to the audit. Base dose leaves about 58 seconds more rest after each set in P07's hour, which suits strength work too. It changes the default for everyone who picks over 60 minutes, so it needs evidence or a deliberate choice.
 3. **Stop adding sets to a muscle at 11 fractional sets in one workout.** Smaller change, only where returns are hardest to detect. But it turns a research detectability point into a cap, which the audit warns against.
 
-I'd pilot option 2.
+Option 2 is the one to pilot.
 
-## Pilot before changing the default
+## Future experiment: the pilot, before any change to the default
 
 - **Who:** people who pick over 60 minutes, with consent. No injury notes in the data.
 - **Compare:** today's fill against base dose with an optional last set, for four weeks.
