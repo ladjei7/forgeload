@@ -1,6 +1,6 @@
 # Release gate (Phase 6). Every push and pull request runs the checks a change must pass before it may ship; every
 # successful Vercel deployment runs a smoke test against that exact deployment. It is read-only, except that on
-# previews (forgeload-dev) the disposable test account saves one starter plan, logs two sets and removes both again.
+# previews (forgeload-dev) the disposable test account saves two starter plans, logs two sets and removes them all again.
 #
 # Results are grouped the way the release decision uses them:
 #   1. Pure logic       lint, typecheck, unit tests (incl. the audit's 40 progression cases), production build

@@ -1,7 +1,7 @@
 // Hosted regression for the starter plans (SCI-01, SCI-02, SCI-12): the only smoke check that writes. hosted.cjs runs it
 // signed in to the disposable test account, on a preview whose commit AND database were both confirmed first.
 // It answers the questions as P25, saves the plan, checks the real library links, logs one exercise, reads the next
-// target, then removes exactly the records it made and puts the account's own plan and settings back.
+// target, saves a second plan with a priority lift, then removes exactly the records it made and puts the account's own plan and settings back.
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const flat = async l => (await l.innerText().catch(() => '')).replace(/\s+/g, ' ').trim();
 
@@ -51,7 +51,22 @@ module.exports = async function starterPlan(p, { BASE, rest, key, check }) {
     await startWorkout(p); await sleep(2500);
     const next = await flat(section(p, 'Cable Crunch'));
     check('Train: 10-15 reps, and 60 lb x 15, 15 leads to 70 lb x 10, 10 next time', /10-15 reps/.test(card) && /70 lb × 10, 10/.test(next), { card: card.slice(0, 200), next: next.slice(0, 200) });
-  } catch (e) { check('Starter plan P25: ran to the end', false, e.message.split('\n').slice(0, 2).join(' | ')); }
+
+    // SCI-09, independent review: a Pull Up priority survives choosing the machine, and is saved linked to the real assisted
+    // exercise, first and heavy; an arms trade leaves the priority lift alone.
+    const lift = p.getByLabel(/Is there one lift you care about most/), saw = await madePlans();
+    await answer(p, [1, 'new', 'strength', 40, 'machines', ['arms'], '', null], { change: true });
+    await lift.selectOption('Seated Cable Row'); await p.getByRole('button', { name: /^Keep Seated Cable Row as my priority/ }).click(); await sleep(300);
+    const c = (await rendered(p))[2][1].map(e => e.slice(0, 4).join(' '));
+    check('Priority lift: an arms trade leaves Seated Cable Row first and heavy', (await lift.inputValue()) === 'Seated Cable Row' && /^Seated Cable Row \d 4 6$/.test(c[0]) && c.some(x => x.startsWith('Cable Curl')), c);
+    await p.getByRole('button', { name: /Change my answers/ }).click(); await sleep(400); // unfinished answers are resumed otherwise
+    await answer(p, [4, 'some', 'strength', 40, 'all', [], '', null], { change: true });
+    await lift.selectOption('Pull Up'); await p.getByRole('checkbox', { name: /Start with assisted pull-ups/ }).check(); await sleep(300);
+    const chosen = await lift.inputValue(); await create(p); await sleep(1500);
+    const second = (await madePlans()).find(x => !saw.some(y => y.id === x.id)), upper = second ? (await db(`workout_days?select=id&plan_id=eq.${second.id}&day_name=eq.Upper%20B`))[0] : null;
+    const top = upper ? (await db(`plan_exercises?select=exercise_name,exercise_id,rep_min,rep_max&workout_day_id=eq.${upper.id}&order=sort_order&limit=1`))[0] : null;
+    check('Priority lift: Pull Up becomes Assisted Pull-Up, saved first at 4-6 and linked as assisted', chosen === 'Assisted Pull-Up' && top?.rep_min === 4 && top.rep_max === 6 && byId.get(top.exercise_id)?.tracking_type === 'assisted_reps', { chosen, top });
+  } catch (e) { check('Starter plan checks: ran to the end', false, e.message.split('\n').slice(0, 2).join(' | ')); }
 
   // Only records made since `before`, by id. Sets, logs, workouts and exercises go with their parent.
   try {
