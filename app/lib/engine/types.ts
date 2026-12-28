@@ -13,7 +13,11 @@ export type LoggedSet = { weight: number; reps: number; kind?: SetKind | string 
 export type Prescription = { sets: number; repMin: number; repMax: number };
 
 /** One past session of this exercise. `prescription` is what the plan said at the time (null on old rows). */
-export type PastSession = { id?: string | null; at: string; isDeload?: boolean | null; sets: LoggedSet[]; prescription?: Prescription | null };
+export type PastSession = { id?: string | null; at: string; isDeload?: boolean | null; sets: LoggedSet[]; prescription?: Prescription | null;
+  /** A newer workout of this lift at another range (its own job elsewhere in the plan), left out of this target. */
+  aside?: { at: string; repMin: number; repMax: number };
+  /** Done in another workout's block, at its own range: this block has no history of its own yet. */
+  otherBlock?: boolean };
 
 export type Tracking = 'weight_reps' | 'bodyweight_reps' | 'added_weight_reps' | 'assisted_reps' | 'duration' | 'weight_duration' | 'distance_duration';
 

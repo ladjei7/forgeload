@@ -2,7 +2,7 @@ import { workingSet, defaultRestSeconds, type PrevSet } from './progression.ts';
 import { recommend, buildProfile, type ExerciseProfile, type Recommendation } from './engine/index.ts';
 import type { Unit } from './units.ts';
 import { RULES } from './rules.ts';
-import { liveHistory, historyUnavailable, type LiveRow } from './liveHistory.ts';
+import { liveHistory, historyUnavailable, measureUnknown, type LiveRow } from './liveHistory.ts';
 
 export type HistEntry = { id?: string | null; sessionId?: string | null; planExerciseId?: string | null; name: string; exerciseId: string | null; at: string; is_deload?: boolean | null; sets: { set_number: number; reps: number; weight: number; set_type?: string | null; skipped?: boolean | null }[]; prescription?: { sets: number; repMin: number; repMax: number } | null };
 export type PlanExLite = { id?: string; name: string; exerciseId: string | null; sets: number; repMin: number; repMax: number };
@@ -25,14 +25,14 @@ export function lastSets(hist: HistEntry[], ex: { name: string; exerciseId: stri
  * are stored pounds; `profileFor` gives each exercise's profile (equipment, step), defaulting to plain weight x reps.
  * `failed`: past workouts could not be read, so no target is guessed.
  */
-export function summarize(plan: PlanExLite[], hist: HistEntry[], unit: Unit = 'lb', profileFor: (p: PlanExLite) => ExerciseProfile = () => buildProfile(null, unit), failed = false): ExSummary[] {
-  const blocks = plan.map((p, i) => ({ id: p.id ?? `plan-${i}`, exercise_name: p.name, exercise_id: p.exerciseId }));
+export function summarize(plan: PlanExLite[], hist: HistEntry[], unit: Unit = 'lb', profileFor: (p: PlanExLite) => ExerciseProfile = () => buildProfile(null, unit), failed = false, unclear: (p: PlanExLite) => boolean = () => false): ExSummary[] {
+  const blocks = plan.map((p, i) => ({ id: p.id ?? `plan-${i}`, exercise_name: p.name, exercise_id: p.exerciseId, rep_min: p.repMin, rep_max: p.repMax }));
   const live = liveHistory(blocks, toLiveRows(hist), unit);
   return plan.map((p, i) => {
     const id = blocks[i].id;
     const last = live.prev[id];
     const rx = { sets: p.sets, repMin: p.repMin, repMax: p.repMax };
-    const target = failed ? historyUnavailable(rx, profileFor(p)) : recommend(live.sessions[id] ?? [], rx, profileFor(p));
+    const target = failed ? historyUnavailable(rx, profileFor(p)) : unclear(p) ? measureUnknown(rx, profileFor(p)) : recommend(live.sessions[id] ?? [], rx, profileFor(p));
     return { name: p.name, sets: p.sets, repMin: p.repMin, repMax: p.repMax, last, lastShown: last ? workingSet(last) : null, target };
   });
 }

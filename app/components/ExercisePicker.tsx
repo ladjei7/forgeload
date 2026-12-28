@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { supabase } from '../lib/supabase';
 import ExerciseFilters from './ExerciseFilters';
 
-export type PickedExercise = { id: string; name: string };
+export type PickedExercise = { id: string; name: string; /** How it's measured, when the search said. */ tracking?: string | null };
 
 type Result = {
   id: string; name: string; muscle_group: string | null; equipment: string | null;
@@ -101,8 +101,8 @@ export default function ExercisePicker({
   const shown = searching && settled ? results : [];
   const exact = shown.some(r => norm(r.name) === norm(value));
 
-  function choose(e: { id: string; name: string }) {
-    onChange(e.name); onPick?.({ id: e.id, name: e.name }); setOpen(false);
+  function choose(e: { id: string; name: string; tracking_type?: string | null }) {
+    onChange(e.name); onPick?.({ id: e.id, name: e.name, tracking: e.tracking_type ?? null }); setOpen(false);
   }
 
   async function addCustom() {
@@ -117,7 +117,7 @@ export default function ExercisePicker({
       .from('exercises').insert([{ user_id: uid, name, muscle_group: muscle || 'Other', equipment: equip || 'Other' }]).select('id').single();
     setSaving(false);
     if (error || !data) { setAddFailed(true); return; }
-    onPick?.({ id: (data as { id: string }).id, name });
+    onPick?.({ id: (data as { id: string }).id, name, tracking: 'weight_reps' });
     setOpen(false);
   }
 

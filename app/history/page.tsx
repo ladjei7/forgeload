@@ -9,6 +9,7 @@ import { parseLocalDate } from '../lib/dates';
 import { readWithOccurrenceColumns } from '../lib/schemaCompat';
 import { prescriptionText } from '../lib/occurrence';
 import { measureOf, setText, workload, countsForRecords } from '../lib/measure';
+import { trackingOr } from '../lib/movements';
 
 type SetData = {
   id: string;
@@ -95,7 +96,7 @@ function History() {
   // eslint-disable-next-line react-hooks/exhaustive-deps -- first page once
   useEffect(() => { void readPage(null, {}).then(apply(null)); }, []);
 
-  const kindOf = (log: ExerciseLog) => measureOf(log.exercise_id ? meta[log.exercise_id]?.tracking : null, log.exercise_sets);
+  const kindOf = (log: ExerciseLog) => measureOf(trackingOr(log.exercise_id ? meta[log.exercise_id]?.tracking : null, log.exercise_name), log.exercise_sets);
   const counted = (sets: SetData[]) => sets.filter(countsForRecords).map(x => ({ weight: x.weight, reps: x.reps }));
   /** This workout's work the lift's own way (weight moved, reps or seconds); null where a total would mislead. */
   const workOf = (log: ExerciseLog) => workload(kindOf(log), counted(log.exercise_sets), !!(log.exercise_id && meta[log.exercise_id]?.perHand));

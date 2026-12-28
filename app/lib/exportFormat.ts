@@ -1,5 +1,6 @@
 // Pure parts of the data export (ordering and CSV), unit tested without a database.
 import { localParts } from './dates.ts';
+import { trackingOr } from './movements.ts';
 
 type Row = Record<string, unknown>;
 
@@ -40,7 +41,7 @@ export function setsCsv(x: { sessions: Row[]; exercise_tracking?: Record<string,
       lines.push([...localParts(s.completed_at as string | null, s.session_date as string | null), day, s.is_deload ? 'yes' : 'no', l.exercise_name, st.set_number, st.weight, st.reps, st.rir, l.effort,
         l.sort_order == null ? '' : (l.sort_order as number) + 1, l.target_sets,
         l.target_rep_min == null ? '' : l.target_rep_max != null && l.target_rep_max !== l.target_rep_min ? `${l.target_rep_min}-${l.target_rep_max}` : l.target_rep_min,
-        st.set_type, l.id, st.id, ...measureColumns(l.exercise_id ? x.exercise_tracking?.[l.exercise_id as string]?.tracking_type : null, Number(st.weight) || 0)].map(q).join(','));
+        st.set_type, l.id, st.id, ...measureColumns(trackingOr(l.exercise_id ? x.exercise_tracking?.[l.exercise_id as string]?.tracking_type : null, String(l.exercise_name ?? '')), Number(st.weight) || 0)].map(q).join(','));
   }
   return lines.join('\n') + '\n';
 }

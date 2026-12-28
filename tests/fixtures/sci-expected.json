@@ -1,0 +1,10 @@
+{
+ "changed": 8258,
+ "reasons": {
+  "SCI-04 hamstring slot": 1914,
+  "SCI-05 area swap: movement, equipment or reps": 3320,
+  "SCI-01 seconds became reps": 1026,
+  "SCI-09 heavy sets by role": 4636
+ },
+ "digest": "46c92cb4f6377751c7c7a55bd66bae296fcd286aa96ac989e044f816a1019749"
+}

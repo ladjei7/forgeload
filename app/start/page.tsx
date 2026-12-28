@@ -3,14 +3,16 @@ import { Suspense, useEffect, useState, type ReactNode } from 'react';
 import { Icon, LevelBars } from '../components/ui';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { TEMPLATES, forExperience, blurbFor } from '../lib/templates';
-import { recommendPlan, tailorTemplate, fitToTime, GOAL_NOTE, TIME_NOTE, type Experience, type Goal, type Minutes } from '../lib/recommend';
+import { TEMPLATES, blurbFor } from '../lib/templates';
+import { recommendPlan, GOAL_NOTE, TIME_NOTE, type Experience, type Goal, type Minutes } from '../lib/recommend';
+import { buildStarterPlan, timeForFocus, tradeForFocus, type StarterAnswers } from '../lib/starterPlan';
 import { createPlanFromTemplate } from '../lib/applyTemplate';
-import { applyComfort, type Comfort } from '../lib/comfort';
+import { type Comfort } from '../lib/comfort';
 import { supabase } from '../lib/supabase';
 import { getOwn, getOwnJson, setOwn, ACCOUNT } from '../lib/deviceStore';
 import { pickCurrent, storedPlanId } from '../lib/currentPlan';
-import { applyAreas, applyFocus, inFocus, detectAreas, AREAS, FOCUSES, type Focus } from '../lib/personalize';
+import { readAreas, areaNames, focusName, AREAS, type Area, FOCUSES, type Focus } from '../lib/personalize';
+import { isTimed } from '../lib/movements';
 import { getUnit, setUnitLocal, type Unit } from '../lib/units';
 import { savePrefs } from '../lib/prefs';
 
@@ -59,7 +61,7 @@ const QUESTION = {
   time: ['How much time can you spend per workout?', 'We will fit the plan to your time.'],
   comfort: ['What exercises would you feel most comfortable starting with?', 'This only picks your starting exercises. You can change it any time, and you can swap any exercise later.'],
   focus: ['Focus areas', 'Pick up to two for a little extra work there, or keep it balanced. Then tap Continue.'],
-  areas: ['Any known injuries?', 'Optional. Tell us in your own words, for example "bad left knee" or "shoulder surgery last year", and we\'ll start with gentler exercises for that area. Nothing to add? Tap "No injuries, skip".'],
+  areas: ['Any known injuries?', 'Optional. Tell us in your own words, for example "bad left knee" or "shoulder surgery last year". You check which areas we go easy on before anything changes. Nothing to add? Tap "No injuries, skip".'],
 } as const;
 // UX-13: what to do on each kind of question, when an earlier answer is already filled in (changing training days).
 const KEEP: Record<(typeof STEPS)[number], string> = {
@@ -129,7 +131,11 @@ function StartFlow({ change }: { change: boolean }) {
   const [focus, setFocus] = useState<Focus[]>(() => okList(saved.focus, FOCUSES).slice(0, 2));
   // Injuries in the person's own words; the body areas are read from the text.
   const [injury, setInjury] = useState<string>(() => (typeof saved.injury === 'string' ? saved.injury : ''));
-  const areas = detectAreas(injury);
+  // What we read is only a suggestion: the person sees it, and can turn any area on or off before going on (SCI-03).
+  const [areaSet, setAreaSet] = useState<Partial<Record<Area, boolean>>>(() => (saved.areaSet && typeof saved.areaSet === 'object' ? saved.areaSet as Partial<Record<Area, boolean>> : {}));
+  const read = readAreas(injury), noted = injury.trim() !== '' && !/^\s*(no|none|nothing|nope|n\/?a)\s*[.!]?\s*$/i.test(injury);
+  const areas = noted ? AREAS.map(a => a.id).filter(a => areaSet[a] ?? read.areas.includes(a)) : [];
+  const ruledOut = read.mentioned.filter(a => !read.areas.includes(a) && !areas.includes(a));
   // Pounds unless the person picks kilograms (here, or later in Settings).
   const [unit, setUnit] = useState<Unit>(() => (saved.unit === 'kg' || saved.unit === 'lb' ? saved.unit : change ? getUnit() : 'lb'));
   const [focusHint, setFocusHint] = useState(false);
@@ -138,7 +144,7 @@ function StartFlow({ change }: { change: boolean }) {
     const r = saved.req as { sig?: unknown; id?: unknown } | undefined;
     return r && typeof r.sig === 'string' && typeof r.id === 'string' ? { sig: r.sig, id: r.id } : null;
   });
-  useEffect(() => { setOwn(KEY, JSON.stringify({ step, days, exp, goal, mins, comfort, focus, injury, unit, req })); }, [KEY, step, days, exp, goal, mins, comfort, focus, injury, unit, req]);
+  useEffect(() => { setOwn(KEY, JSON.stringify({ step, days, exp, goal, mins, comfort, focus, injury, areaSet, unit, req })); }, [KEY, step, days, exp, goal, mins, comfort, focus, injury, areaSet, unit, req]);
   const [current, setCurrent] = useState<{ name: string; workouts: number; unfinished: boolean } | null>(null);
   useEffect(() => {
     if (!change) return;
@@ -158,32 +164,35 @@ function StartFlow({ change }: { change: boolean }) {
         if (p?.comfort) setComfort(c => c || (valid(p.comfort, COMFORTS) ?? ''));
         const known = p?.injury_notes || (p?.pain_areas?.length ? AREAS.filter(a => p.pain_areas!.includes(a.id)).map(a => a.title.toLowerCase()).join(', ') : '');
         if (known) setInjury(i => i || known);
+        // The areas saved last time are offered again, except one the note itself rules out ("no knee pain").
+        if (known && p?.pain_areas) { const r = readAreas(known); setAreaSet(s => (Object.keys(s).length ? s : Object.fromEntries(AREAS.map(a => a.id)
+          .filter(a => p.pain_areas!.includes(a) !== r.areas.includes(a) && !(r.mentioned.includes(a) && !r.areas.includes(a))).map(a => [a, p.pain_areas!.includes(a)])))); }
         if (p?.focus?.length) setFocus(f => (f.length ? f : okList(p.focus, FOCUSES).slice(0, 2)));
         if (p?.session_minutes) setMins(m => m || (TIMES.reduce((a, b) => Math.abs(b.id - p.session_minutes!) < Math.abs(a.id - p.session_minutes!) ? b : a).id));
       } catch { /* the questions still work without this */ }
     })();
   }, [change]);
   const [picked, setPicked] = useState('');
+  // Choices made on the finished plan: visits a week, a lift to put first (strength), assisted pull-ups.
+  const [visitPick, setVisitPick] = useState<number | null>(null);
+  const [priority, setPriority] = useState('');
+  const [assisted, setAssisted] = useState(false);
+  const [trade, setTrade] = useState<Focus[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
   const done = step >= STEPS.length;
   const rec = days && exp ? recommendPlan(days, exp) : null;
   const chosenId = picked || rec?.primary || '';
-  const found = TEMPLATES.find(t => t.id === chosenId);
-  const base = found && exp ? forExperience(found, exp) : found;
-  const adapted = base && comfort ? applyComfort(base, comfort) : null;
-  // Order: experience, comfort (which version of each lift), goal and time (what fits), then areas to
-  // go easy on (so the note only talks about exercises that are really in the plan), then focus.
   const newer = exp === 'new' || exp === 'brand_new';
-  const tailored = adapted && goal && mins ? tailorTemplate(adapted.tpl, goal, mins, { newer }) : null;
-  const gentle = tailored ? applyAreas(tailored, areas) : null;
-  const focused = gentle ? applyFocus(gentle.tpl, focus) : null;
-  // Swaps and focus sets change the length a little: one last pass keeps every workout in the picked time.
-  const tpl = focused && mins ? fitToTime(focused.tpl, mins as Minutes, n => inFocus(n, focus), { newer }) : null;
-  const insteadOf = (name: string) => gentle?.swapped?.[name] ?? adapted?.swapped[name];
+  const asked: StarterAnswers | null = days && exp && goal && mins && comfort
+    ? { days, experience: exp, goal, minutes: mins, comfort, focus, areas, templateId: chosenId, visits: visitPick, priority: priority || null, assistedPullUps: assisted, trade } : null;
+  const built = asked ? buildStarterPlan(asked) : null;
+  const tpl = built?.tpl ?? null, visits = built?.visits ?? days;
+  // Suggested visits differ from the days they have (newer lifters with 5 or 6): agree on one number before saving (SCI-08).
+  const visitChoice = built && rec && chosenId === rec.primary && rec.visits !== days ? [rec.visits, days] : null;
 
-  function answer(setter: () => void) { setter(); setPicked(''); setTimeout(() => setStep(s => s + 1), 180); }
+  function answer(setter: () => void) { setter(); setPicked(''); setVisitPick(null); setPriority(''); setAssisted(false); setTrade([]); setTimeout(() => setStep(s => s + 1), 180); }
 
   async function create() {
     if (!tpl || busy) return;
@@ -195,7 +204,7 @@ function StartFlow({ change }: { change: boolean }) {
     const res = await createPlanFromTemplate(tpl, { requestId: r.id, current: true }); // whole plan, made current, or nothing
     if ('error' in res) { setBusy(false); return setError('Could not create the plan: ' + res.error); }
     setUnitLocal(unit);
-    setOwn(ACCOUNT.comfort, comfort); setOwn(ACCOUNT.answers, JSON.stringify({ exp, goal, mins, comfort, focus, unit })); setOwn(KEY, null);
+    setOwn(ACCOUNT.comfort, comfort); setOwn(ACCOUNT.answers, JSON.stringify({ exp, goal, mins, comfort, focus, unit, days, visits })); setOwn(KEY, null);
     try { // best effort: the plan is already created even if preferences cannot be saved
       if (comfort) await savePrefs({ comfort, session_minutes: mins || null, pain_areas: areas, injury_notes: injury.trim() || null, focus, unit });
     } catch { /* optional */ }
@@ -243,17 +252,31 @@ function StartFlow({ change }: { change: boolean }) {
           {key === 'areas' && <>
             <label className="block">
               <span className="sr-only">Known injuries (optional)</span>
-              <textarea value={injury} onChange={e => setInjury(e.target.value.slice(0, 300))} rows={3} maxLength={300}
+              <textarea value={injury} onChange={e => { const t = e.target.value.slice(0, 300); if (readAreas(t).mentioned.join() !== read.mentioned.join()) setAreaSet({}); setInjury(t); }} rows={3} maxLength={300}
                 placeholder="For example: bad left knee" className="w-full rounded-2xl border border-fl-field bg-fl-s1 p-4 text-base text-fl-tx placeholder:text-fl-tx2" />
             </label>
-            {injury.trim() !== '' && (areas.length
-              ? <p role="status" className="text-sm"><span className="font-semibold">We&apos;ll go easy on:</span> {AREAS.filter(a => areas.includes(a.id)).map(a => a.title.toLowerCase()).join(', ')}</p>
-              : !/^\s*(no|none|nothing|nope|n\/?a)\s*[.!]?\s*$/i.test(injury) && <p role="status" className="text-sm text-fl-tx2">We couldn&apos;t match that to a body area, so your exercises won&apos;t change. You can swap any exercise that bothers you.</p>)}
+            {noted && (
+              <fieldset className="rounded-2xl border border-fl-line bg-fl-s1 p-4">
+                <legend className="sr-only">Areas to go easy on</legend>
+                <p role="status" className="text-sm">
+                  {areas.length ? <><span className="font-semibold">Go easy on: {areaNames(areas).join(', ')}.</span> Is that right?</>
+                    : read.mentioned.length ? <span className="font-semibold">No area selected, so your exercises won&apos;t change.</span>
+                    : <><span className="font-semibold">We couldn&apos;t match that to a body area.</span> Pick one if it fits. Otherwise your exercises won&apos;t change.</>}
+                  {ruledOut.length > 0 && <> You also mentioned your {areaNames(ruledOut).join(' and ')}, but it sounds like nothing is wrong there, so that&apos;s off.</>}
+                </p>
+                <div className="mt-3 flex flex-wrap gap-2">
+                  {AREAS.map(a => { const on = areas.includes(a.id); return (
+                    <button key={a.id} type="button" aria-pressed={on} onClick={() => setAreaSet(s => ({ ...s, [a.id]: !on }))}
+                      className={`min-h-11 rounded-full px-4 text-sm ${on ? 'bg-fl-tx font-semibold text-fl-bg' : 'border border-fl-field text-fl-tx2'}`}>{on ? '✓ ' : ''}{a.title}</button>
+                  ); })}
+                </div>
+              </fieldset>
+            )}
             <div className="rounded-2xl border border-fl-line bg-fl-s1 p-4 text-sm leading-relaxed text-fl-tx2">
               <span className="font-semibold text-fl-tx">Rest comes first.</span> If an injury is recent, painful or still healing, give it time and check with a doctor or physical therapist before training it. Forgeload doesn&apos;t diagnose or treat injuries.
             </div>
             <div className="grid grid-cols-2 gap-2">
-              <button onClick={() => { setInjury(''); setStep(s => s + 1); }} className="min-h-14 rounded-xl border border-fl-field bg-fl-s1 px-2 text-lg font-semibold leading-tight">No injuries, skip</button>
+              <button onClick={() => { setInjury(''); setAreaSet({}); setStep(s => s + 1); }} className="min-h-14 rounded-xl border border-fl-field bg-fl-s1 px-2 text-lg font-semibold leading-tight">No injuries, skip</button>
               <button onClick={() => setStep(s => s + 1)} disabled={!injury.trim()} className="h-14 rounded-xl bg-fl-acc text-lg font-bold text-fl-on-acc disabled:opacity-50">Continue</button>
             </div>
           </>}
@@ -266,7 +289,7 @@ function StartFlow({ change }: { change: boolean }) {
     );
   }
 
-  const chips = [`${days} ${days === 1 ? "day" : "days"} a week`, EXP.find(e => e.id === exp)?.title, GOALS.find(g => g.id === goal)?.title, ...(focus.length ? FOCUSES.filter(f => focus.includes(f.id)).map(f => `More ${f.title.toLowerCase()}`) : ['Balanced']), TIMES.find(t => t.id === mins)?.title, COMFORTS.find(c => c.id === comfort)?.title, ...(areas.length ? [`Go easy: ${AREAS.filter(a => areas.includes(a.id)).map(a => a.title.toLowerCase()).join(', ')}`] : injury.trim() && !/^\s*(no|none|nothing|nope|n\/?a)\s*[.!]?\s*$/i.test(injury) ? ['Injury noted'] : [])];
+  const chips = [visits === days ? `${days} ${days === 1 ? 'day' : 'days'} a week` : `${visits} days a week (you have ${days})`, EXP.find(e => e.id === exp)?.title, GOALS.find(g => g.id === goal)?.title, ...(focus.length ? FOCUSES.filter(f => focus.includes(f.id)).map(f => `More ${f.title.toLowerCase()}`) : ['Balanced']), TIMES.find(t => t.id === mins)?.title, COMFORTS.find(c => c.id === comfort)?.title, ...(areas.length ? [`Go easy: ${areaNames(areas).join(', ')}`] : noted ? ['Injury noted'] : [])];
   const others = rec ? [rec.primary, ...rec.alternatives].filter(id => id !== chosenId) : [];
 
   return (
@@ -279,15 +302,70 @@ function StartFlow({ change }: { change: boolean }) {
         <>
           <div className="text-xs uppercase tracking-wide text-fl-acc">{picked && picked !== rec.primary ? 'Your pick' : 'Built for you'}</div>
           <h1 className="mb-1 mt-1 text-3xl font-bold leading-tight">{tpl.name}</h1>
-          <p className="mb-4 text-fl-tx2">{blurbFor(tpl, days || tpl.days.length)}</p>
+          <p className="mb-4 text-fl-tx2">{blurbFor(tpl, visits || tpl.days.length)}</p>
           <div className="mb-4 space-y-2 rounded-2xl bg-fl-s1 border border-fl-line p-4 text-sm leading-relaxed text-fl-tx2">
-            <p><span className="font-semibold text-fl-tx">Why this split. </span>{rec.why}</p>
+            <p><span className="font-semibold text-fl-tx">Why this split. </span>{picked && picked !== rec.primary ? `You picked this one. Our first pick for your answers was ${TEMPLATES.find(t => t.id === rec.primary)!.name}. ` : ''}{rec.why}</p>
+            {built?.rotationNote && <p><span className="font-semibold text-fl-tx">How it rotates. </span>{built.rotationNote}</p>}
             <p><span className="font-semibold text-fl-tx">Your goal. </span>{GOAL_NOTE[goal as Goal]}</p>
-            <p><span className="font-semibold text-fl-tx">Your time. </span>{newer && mins === 75 ? 'Every exercise, about an hour with warm-up. While you\'re new we cap it at about 20 sets a workout: recovery matters more than extra sets, so use the spare time for longer rests.' : TIME_NOTE[mins as Minutes]}</p>
-            {adapted && adapted.notes.length > 0 && <p><span className="font-semibold text-fl-tx">Your comfort. </span>{adapted.notes.join(' ')}</p>}
-            {focused && focused.notes.length > 0 && <p><span className="font-semibold text-fl-tx">Your focus. </span>{focused.notes.join(' ')}</p>}
-            {gentle && gentle.notes.length > 0 && <p><span className="font-semibold text-fl-tx">Going easy. </span>{gentle.notes.join(' ')}</p>}
+            <p><span className="font-semibold text-fl-tx">Your time. </span>{newer && mins === 75 ? 'Every exercise, about an hour with warm-up. While you\'re new we cap it at about 20 sets a workout: recovery matters more than extra sets, so use the spare time for longer rests.' : TIME_NOTE[mins as Minutes]}{built?.timeNote ? ` ${built.timeNote}` : ''}</p>
+            {built && built.comfortNotes.length > 0 && <p><span className="font-semibold text-fl-tx">Your comfort. </span>{built.comfortNotes.join(' ')}</p>}
+            {built && built.focusNotes.length > 0 && <div><p className="font-semibold text-fl-tx">Your focus</p>
+              {built.focusNotes.map((t, i) => { const f = built.focus[i].focus, made = built.trades.find(x => x.focus === f), none = !!asked && built.focus[i].gain <= 0;
+                const swap = none && !made && built.focus[i].why === 'none' ? tradeForFocus(asked, f) : null, more = none && !swap ? timeForFocus(asked, f) : null; const long = TIMES.find(x => x.id === more?.minutes)?.title.toLowerCase(); return (
+                <div key={i}><p>{t}</p>
+                  {more && more.gain > 0 && long && <button onClick={() => setMins(more.minutes)} className="min-h-11 text-left font-semibold text-fl-acc underline underline-offset-2">Use {long} instead: {more.gain} more {focusName(f)} sets</button>}
+                  {swap && !swap.conflict && <button onClick={() => setTrade(x => [...x, f])} className="min-h-11 text-left font-semibold text-fl-acc underline underline-offset-2">Make room: trade {swap.swaps.join(', and ')}</button>}
+                  {swap?.conflict && <div role="group" aria-label={`Make room for ${focusName(f)}`} className="mt-2 space-y-2">
+                    <p>We can make room, but the usual trade would replace {swap.conflict.priority}, your priority lift. You choose:</p>
+                    {[{ title: `Keep ${swap.conflict.priority} as my priority`, swaps: swap.swaps, go: () => setTrade(x => [...x, f]) },
+                      { title: `Trade ${swap.conflict.priority} and drop the priority`, swaps: swap.conflict.instead, go: () => { setPriority(''); setTrade(x => [...x, f]); } }].map(o => (
+                      <button key={o.title} onClick={o.go} className="block min-h-11 w-full rounded-xl border border-fl-field bg-fl-s2 px-3 py-2 text-left">
+                        <span className="block font-semibold text-fl-tx">{o.title}</span>
+                        {o.swaps.map(x => <span key={x} className="block">Trade {x}</span>)}
+                      </button>))}
+                  </div>}
+                  {made && made.swaps.length > 0 && <p>Traded {made.swaps.join(', and ')}.{made.kept ? ` ${made.kept} stays where it is: it's your priority lift.` : ''}</p>}
+                  {trade.includes(f) && <button onClick={() => setTrade(x => x.filter(y => y !== f))} className="min-h-11 text-left font-semibold text-fl-acc underline underline-offset-2">Undo the {focusName(f)} trade</button>}
+                </div>); })}</div>}
+            {built && built.areaNotes.length > 0 && <div><p className="font-semibold text-fl-tx">Going easy</p>
+              <ul className="list-disc space-y-1 pl-5">{built.areaNotes.map((t, i) => <li key={i}>{t}</li>)}</ul></div>}
           </div>
+          {visitChoice && built && (
+            <fieldset className="mb-4 rounded-2xl border border-fl-line bg-fl-s1 p-4">
+              <legend className="sr-only">Days a week to start with</legend>
+              <p className="mb-2 font-semibold">How many days a week do you want to start with?</p>
+              <div className="space-y-2" role="radiogroup" aria-label="Days a week to start with">
+                {visitChoice.map((v, i) => (
+                  <button key={v} role="radio" aria-checked={visits === v} onClick={() => setVisitPick(v)}
+                    className={`w-full rounded-xl border p-3 text-left ${visits === v ? 'border-fl-acc bg-fl-tint' : 'border-fl-line bg-fl-s2'}`}>
+                    <span className="block font-semibold">{v} days{i === 0 ? ' (our suggestion)' : ''}</span>
+                    <span className="block text-sm text-fl-tx2">About {built.setsPerWeek(v)} sets a week. {v === tpl.days.length ? 'Each workout once a week.' : `You go through the ${tpl.days.length} workouts in order and start again.`}</span>
+                  </button>
+                ))}
+              </div>
+            </fieldset>
+          )}
+          {built && built.priorityOptions.length > 0 && (
+            <div className="mb-4 rounded-2xl border border-fl-line bg-fl-s1 p-4">
+              <label className="block">
+                <span className="font-semibold">Is there one lift you care about most?</span>
+                <span className="mb-2 block text-sm text-fl-tx2">Optional. It goes first and heavy in every workout that has it.</span>
+                <select value={built.priority ?? ''} onChange={e => setPriority(e.target.value)} className="h-12 w-full rounded-xl border border-fl-field bg-fl-s1 px-3 text-base">
+                  <option value="">No priority lift</option>
+                  {built.priorityOptions.map(n => <option key={n} value={n}>{n}</option>)}
+                </select>
+              </label>
+              <div role="status" className="text-sm">{built.priorityNote && <p className="mt-2">{built.priorityNote}</p>}</div>
+              {built.priorityHeld && <p className="mt-2 text-sm text-fl-tx2">{built.priorityHeld}</p>}
+            </div>
+          )}
+          {built?.hasPullUps && (
+            <label className="mb-4 flex items-start gap-3 rounded-2xl border border-fl-line bg-fl-s1 p-4">
+              <input type="checkbox" checked={assisted} onChange={e => setAssisted(e.target.checked)} className="mt-1 h-5 w-5 shrink-0" />
+              <span><span className="block font-semibold">Start with assisted pull-ups</span>
+                <span className="block text-sm text-fl-tx2">Your plan has pull-ups. Tick this if you can&apos;t do about 6 without help yet: the machine takes some of your weight, and you use less help as you get stronger.</span></span>
+            </label>
+          )}
           <div className="mb-4 space-y-3">
             {tpl.days.map((d, i) => (
               <details key={i} className="rounded-2xl bg-fl-s1 border border-fl-line px-4 py-3" open={i === 0}>
@@ -295,7 +373,7 @@ function StartFlow({ change }: { change: boolean }) {
                   <span className="font-semibold">{d.name}</span><span className="text-sm text-fl-tx2">{d.exercises.length} exercises</span>
                 </summary>
                 <ul className="mt-2 space-y-1 text-sm">
-                  {d.exercises.map((e, j) => <li key={j} className="flex justify-between gap-3"><span>{e[0]}{insteadOf(e[0]) && <span className="block text-xs text-fl-tx2">Instead of {insteadOf(e[0])}</span>}</span><span className="shrink-0 text-fl-tx2">{e[1]} × {e[2]}-{e[3]}</span></li>)}
+                  {d.exercises.map((e, j) => <li key={j} className="flex justify-between gap-3"><span>{e[0]}{built?.labels[i][j] && <span className="block text-xs text-fl-tx2">{built.labels[i][j]}</span>}</span><span className="shrink-0 text-fl-tx2">{e[1]} × {e[2]}-{e[3]}{isTimed(e[0], e[3]) ? ' s' : ''}</span></li>)}
                 </ul>
               </details>
             ))}
@@ -303,7 +381,7 @@ function StartFlow({ change }: { change: boolean }) {
           {change && current && current.name === tpl.name && (
             <div className="mb-4 rounded-2xl border border-fl-acc/60 bg-fl-tint p-4 text-sm leading-relaxed">
               <p className="font-semibold">This is the same kind of plan you have now.</p>
-              <p className="mt-1 text-fl-tx2">Training {days} {days === 1 ? 'day' : 'days'} a week doesn&apos;t change the workouts, only how often you do them: you just do the next one each time. You can keep your current plan. Switch only if you changed other answers and want them used.</p>
+              <p className="mt-1 text-fl-tx2">Training {visits} {visits === 1 ? 'day' : 'days'} a week doesn&apos;t change the workouts, only how often you do them: you just do the next one each time. You can keep your current plan. Switch only if you changed other answers and want them used.</p>
             </div>
           )}
           {change && current && current.name !== tpl.name && (

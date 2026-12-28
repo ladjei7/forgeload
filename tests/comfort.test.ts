@@ -25,7 +25,8 @@ test('no duplicate exercise inside a workout; sets and rep ranges carry over; no
     r.tpl.days.forEach((d, i) => { const n = d.exercises.map(e => e[0]); assert.equal(new Set(n).size, n.length, `${t.id} ${c} ${d.name}`); assert.ok(d.exercises.length >= Math.min(3, t.days[i].exercises.length)); });
     if (c === 'machines') { const o = t.days[0].exercises[0]; const x = r.tpl.days[0].exercises[0]; assert.deepEqual(x.slice(1), o.slice(1)); } }
 });
-test('swapped map says what each replacement stands in for', () => {
+test('each replacement is recorded in its own workout and position, and is easier than what it replaces', () => {
   const t = TEMPLATES[0]; const r = applyComfort(t, 'machines');
-  for (const [n, o] of Object.entries(r.swapped)) { assert.ok(LEVEL[n] < LEVEL[o]); }
+  assert.ok(r.swaps.length > 0);
+  for (const s of r.swaps) { const [day, at] = s.slot.split('.').map(Number); assert.ok(LEVEL[s.to] < LEVEL[s.from]); assert.equal(t.days[day - 1].exercises[at - 1][0], s.from); assert.equal(t.days[day - 1].name, s.day); }
 });

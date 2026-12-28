@@ -1,6 +1,7 @@
 import { show, label as unitLabel, type Unit } from './units.ts';
 import { workingWeight } from './progression.ts';
 import { strength, measureOf, bestOf, better, chartValue, countsForRecords, setText, gainText, type MeasureKind, type MSet } from './measure.ts';
+import { trackingOr } from './movements.ts';
 
 // Progress numbers, computed from finished workouts. Pure functions only (unit tested).
 //
@@ -60,7 +61,7 @@ export function liftProgress(sessions: PSession[], trackingOf: (exerciseId: stri
   }
   const out: LiftProgress[] = [];
   for (const [key, e] of lifts) {
-    const kind = measureOf(e.id ? trackingOf(e.id) : null, e.pts.flatMap(p => p.sets));
+    const kind = measureOf(trackingOr(e.id ? trackingOf(e.id) : null, e.name), e.pts.flatMap(p => p.sets));
     let top: MSet | null = null; let lastWork: number | null = null;
     const points: Point[] = e.pts.map(p => {
       const bestSet = bestOf(kind, p.sets)!;

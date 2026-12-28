@@ -2,24 +2,18 @@ import { supabase } from './supabase';
 import type { PlanTemplate } from './templates';
 import { createPlan, type CreateResult } from './planWrites';
 import type { NewDay } from './planRules';
+import { resolveStarter, type LibraryRow } from './resolveStarter';
 
-const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 
 /** The plan a template makes, with each exercise linked to the library where it can be found. */
 export async function templateDays(tpl: PlanTemplate): Promise<NewDay[]> {
-  // Exact name first; otherwise the shortest result containing every word; otherwise the template's own name with
-  // no link. Nothing is guessed. A failed lookup leaves that exercise unlinked.
+  // Which library exercise each name means: lib/resolveStarter. A failed lookup leaves that exercise unlinked, under the
+  // plan's own name, and a known timed hold is still treated as seconds (lib/movements trackingOr).
   const wanted = [...new Set(tpl.days.flatMap(d => d.exercises.map(e => e[0])))];
   const found: Record<string, { id: string; name: string } | null> = {};
   await Promise.all(wanted.map(async w => {
-    const { data } = await supabase.rpc('search_exercises', { q: w, lim: 10 });
-    const rows = (data ?? []) as { id: string; name: string }[];
-    const exact = rows.find(r => norm(r.name) === norm(w));
-    if (exact) { found[w] = exact; return; }
-    const tokens = norm(w).split(' ');
-    const hits = rows.filter(r => { const x = norm(r.name); return tokens.every(t => x.includes(t)); });
-    hits.sort((a, b) => a.name.length - b.name.length);
-    found[w] = hits[0] ?? null;
+    const { data } = await supabase.rpc('search_exercises', { q: w, lim: 30 });
+    found[w] = resolveStarter(w, (data ?? []) as LibraryRow[]);
   }));
   return tpl.days.map(d => ({
     name: d.name,
