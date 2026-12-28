@@ -103,6 +103,14 @@ const PUSH: Role[] = ['press_h', 'press_v'], PULL: Role[] = ['row', 'pull_v'];
 const family = (name: string) => { const r = roleOf(name); return r && PUSH.includes(r) ? 'push' : r && PULL.includes(r) ? 'pull' : r === 'hinge' ? 'hinge' : 'squat'; };
 
 /**
+ * May this exercise get heavy sets here? The ONE rule, used both to hand them out and to offer a priority lift: a lift
+ * offered under any other rule could be a promise the plan doesn't keep. Not a lift that loads an area to go easy on, and
+ * not one put here so the hamstrings get trained (`steady`): a short beginner plan has it once, at moderate reps.
+ * An exercise we have no details for counts as eligible (older saved names), as before.
+ */
+export const canGoHeavy = (s: Slot) => !s.steady && !s.flagged && (movement(s.name)?.heavy ?? !isTimed(s.name, s.base[1]));
+
+/**
  * Strength: which lifts get the heavy 4-6 sets (SCI-09). Chosen by what the exercise is, not its place in the list:
  *  - only big multi-joint lifts, never a raise, curl, extension or lunge, and never one that loads an area to go easy on;
  *  - the first one in the workout, then the one whose kind of work (push, pull, squat, hinge) has had the least heavy work so
@@ -115,8 +123,7 @@ export function assignHeavy(days: SlotDay[], goal: Goal, priority?: string | nul
   if (!per) return days;
   const done: Record<string, number> = { push: 0, pull: 0, squat: 0, hinge: 0 };
   return days.map(d => {
-    // An exercise we have no details for counts as eligible (older saved names), as before.
-    const can = d.slots.filter(s => !s.steady && !s.flagged && (movement(s.name)?.heavy ?? !isTimed(s.name, s.base[1])));
+    const can = d.slots.filter(canGoHeavy);
     const picks: Slot[] = [];
     const first = can.find(s => s.name === priority) ?? can[0];
     if (first) { picks.push(first); done[family(first.name)]++; }

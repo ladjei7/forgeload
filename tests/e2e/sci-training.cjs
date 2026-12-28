@@ -182,6 +182,24 @@ const savedPlan = d => { const pl = d.workout_plans.filter(x => x.user_id === 'u
     const d = await dump(), pull = d.plan_exercises.find(e => /Pull/.test(e.exercise_name) && !/Pulldown|Face/.test(e.exercise_name));
     note('SCI-09 priority and pull-ups', { was: recommended[1][1].slice(0, 2), now: chosen[1][1].slice(0, 2), saved: [pull.exercise_name, d.exercises.find(x => x.id === pull.exercise_id)?.tracking_type], errors: errs }); await ctx.close();
   });
+  // SCI-09, independent review: every priority offered can be kept, whatever is chosen after it.
+  await run('priority', async () => {
+    const lift = p => p.getByLabel(/Is there one lift you care about most/), opts = p => lift(p).locator('option').allTextContents(), firsts = d => d.map(([n, e]) => [n, e[0].slice(0, 4).join(' ')]);
+    const savedRows = async () => { const d = await dump(), plan = d.workout_plans.find(x => x.is_active); return d.workout_days.filter(x => x.plan_id === plan.id).sort((m, n) => m.sort_order - n.sort_order).map(x => [x.day_name, ...d.plan_exercises.filter(e => e.workout_day_id === x.id).sort((m, n) => m.sort_order - n.sort_order).map(e => `${e.exercise_name} ${e.target_sets}x${e.rep_min}-${e.rep_max}`)]); };
+    let { ctx, p, errs } = await open(b, 'sci'); await answer(p, [3, 'new', 'strength', 25, 'mixed', [], '', null]);
+    const offered = await opts(p), kept = {}; for (const n of offered.slice(1)) { await lift(p).selectOption(n); await sleep(120); const d = (await rendered(p)).filter(x => x[1].some(e => e[0] === n)); kept[n] = d.length > 0 && d.every(x => x[1][0][0] === n && x[1][0][2] === 4 && x[1][0][3] === 6); }
+    await lift(p).selectOption(''); await sleep(150); await shot(p, 'priority-1-held'); note('SCI-09 review 1', { offered, kept, why: (await flat(p.locator('main'))).match(/Dumbbell Romanian Deadlift isn't listed[^.]*\./)?.[0] ?? null, hinge: (await rendered(p))[1][1].at(-1).slice(0, 4), errors: errs }); await ctx.close();
+
+    ({ ctx, p, errs } = await open(b, 'sci')); await answer(p, [4, 'some', 'strength', 40, 'all', [], '', null]); await lift(p).selectOption('Pull Up'); const box = p.getByRole('checkbox', { name: /Start with assisted pull-ups/ }); await box.check(); await sleep(250);
+    const on = { value: await lift(p).inputValue(), first: firsts(await rendered(p))[2], says: await flat(p.locator('main [role=status]', { hasText: 'priority' })) }; await shot(p, 'priority-2-assisted');
+    await box.uncheck(); await sleep(250); const off = { value: await lift(p).inputValue(), first: firsts(await rendered(p))[2] }; await box.check(); await sleep(200); await create(p); note('SCI-09 review 2', { on, off, saved: (await savedRows())[2], errors: errs }); await ctx.close();
+
+    ({ ctx, p, errs } = await open(b, 'sci')); await answer(p, [1, 'new', 'strength', 40, 'machines', ['arms'], '', null]); await lift(p).selectOption('Seated Cable Row'); await sleep(250);
+    const makeRoom = p.getByRole('button', { name: /^Keep Seated Cable Row as my priority/ }), giveUp = p.getByRole('button', { name: /^Trade Seated Cable Row and drop the priority/ }), ask = [await flat(p.getByRole('group', { name: 'Make room for arms' }).locator('p')), await flat(makeRoom), await flat(giveUp)]; await shot(p, 'priority-3-choice');
+    await makeRoom.click(); await sleep(250); const stays = { value: await lift(p).inputValue(), c: (await rendered(p))[2][1].map(e => e[0]), says: await flat(p.locator('main p', { hasText: /^Traded / })) }; await shot(p, 'priority-3-kept');
+    await p.getByRole('button', { name: 'Undo the arms trade' }).click(); await sleep(200); await giveUp.click(); await sleep(250); const gone = { value: await lift(p).inputValue(), c: (await rendered(p))[2][1].map(e => e[0]) };
+    await p.getByRole('button', { name: 'Undo the arms trade' }).click(); await lift(p).selectOption('Seated Cable Row'); await sleep(200); await makeRoom.click(); await sleep(200); await create(p); note('SCI-09 review 3', { ask, stays, gone, saved: (await savedRows())[2], errors: errs }); await ctx.close();
+  });
   await b.close();
   console.log(JSON.stringify(R, null, 1));
 })().catch(e => { console.error(e); process.exit(1); });

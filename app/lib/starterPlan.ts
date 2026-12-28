@@ -5,7 +5,7 @@
 // goal and time (what fits), areas to go easy on, heavy lifts, focus, and one last fit to the picked time. Everything the
 // screen SAYS about the plan is worked out from the finished plan at the end, never from a step a later one can undo.
 import { TEMPLATES, forExperience, type PlanTemplate } from './templates.ts';
-import { recommendPlan, visitsFor, tailorWork, fitWork, assignHeavy, goalRange, templateMinutes, type Experience, type Goal, type Minutes, type Rec } from './recommend.ts';
+import { recommendPlan, visitsFor, tailorWork, fitWork, assignHeavy, canGoHeavy, goalRange, templateMinutes, type Experience, type Goal, type Minutes, type Rec } from './recommend.ts';
 import { comfortLevel, comfortNotes, comfortWork, type Comfort } from './comfort.ts';
 import { areaNotes, areaWork, focusName, focusWork, inFocus, type Area, type Focus } from './personalize.ts';
 import { isPosterior, movement, roleOf, type Role } from './movements.ts';
@@ -18,7 +18,7 @@ export type StarterAnswers = {
   templateId?: string | null;
   /** Visits a week, when the person chose something other than the suggestion. */
   visits?: number | null;
-  /** Strength only: the lift to put first and train heavy wherever it appears. */
+  /** Strength only: the lift to put first and train heavy wherever it appears. Follows the assisted pull-up choice, either way. */
   priority?: string | null;
   /** Focus areas to make room for by trading a slot, when the plan has no exercise just for them. */
   trade?: Focus[];
@@ -37,11 +37,25 @@ export type StarterPlan = {
   /** What each exercise stands in for, by workout and position; null when it's the plan's own. */
   labels: (string | null)[][];
   comfortNotes: string[]; areaNotes: string[]; focus: FocusResult[]; focusNotes: string[]; rotationNote: string | null; timeNote: string | null;
-  priorityOptions: string[]; hasPullUps: boolean;
+  /** Lifts that can be put first and heavy in EVERY workout that has them. */
+  priorityOptions: string[];
+  /** The priority lift this plan really follows: the one asked for, its assisted version, or null when it can't be followed. */
+  priority: string | null;
+  /** Said whenever `priority` isn't exactly what was asked for. */
+  priorityNote: string | null;
+  /** Why a big lift in the plan isn't among the options. */
+  priorityHeld: string | null;
+  /** The trades in this plan as they came out, and the priority lift each one had to leave alone. */
+  trades: ActiveTrade[];
+  hasPullUps: boolean;
 };
+export type ActiveTrade = { focus: Focus; swaps: string[]; kept: string | null };
 
 const isNewer = (e: Experience) => e === 'new' || e === 'brand_new';
 const setsIn = (days: SlotDay[], ok: (name: string) => boolean = () => true) => days.reduce((n, d) => n + d.slots.reduce((k, s) => k + (ok(s.name) ? s.sets : 0), 0), 0);
+
+/** Assisted and unassisted pull-ups are one lift for the person: choosing the machine must not cost them their priority. */
+const asPlanned = (name: string, assisted?: boolean) => (assisted ? (name === 'Pull Up' ? 'Assisted Pull-Up' : name) : name === 'Assisted Pull-Up' ? 'Pull Up' : name);
 
 function assistPullUps(w: Work): Work {
   return { ...w, days: w.days.map(d => ({ ...d, slots: d.slots.map(s => (s.name === 'Pull Up' ? replaced(s, 'choice', 'Assisted Pull-Up', s.base) : s)) })) };
@@ -53,16 +67,17 @@ const EXTRA: Record<Focus, readonly (readonly [machines: string, others: string]
 const KINDS: Role[][] = [['press_h', 'press_v'], ['row', 'pull_v'], ['knee', 'lunge'], ['hinge', 'leg_curl']];
 /**
  * The person's choice: one exercise for a focus the plan has nothing for, from the last workout back. It takes the place of
- * the last exercise there whose kind of work the plan still has elsewhere. Short sessions make one trade, longer ones two.
+ * the last exercise there whose kind of work the plan still has elsewhere, and never of the priority lift (`safe`, slot ids).
+ * Short sessions make one trade, longer ones two.
  */
-function tradeSlots(w: Work, trade: Focus[], minutes: Minutes, machines: boolean): Work {
+function tradeSlots(w: Work, trade: Focus[], minutes: Minutes, machines: boolean, safe: Set<string>): Work {
   const days = [...w.days];
   for (const f of trade) {
     if (days.some(d => d.slots.some(s => inFocus(s.name, [f])))) continue;
     EXTRA[f].slice(0, minutes === 25 ? 1 : 2).forEach((pair, n) => {
       const i = days.length - 1 - n, d = days[i], to = pair[machines ? 0 : 1];
       if (!d || d.slots.some(s => s.name === to)) return;
-      const spare = (s: Slot) => !s.steps.some(x => x.stage === 'coverage' || x.stage === 'choice')
+      const spare = (s: Slot) => !safe.has(s.id) && !s.steps.some(x => x.stage === 'coverage' || x.stage === 'choice')
         && KINDS.every(k => !k.includes(roleOf(s.name)!) || days.some(x => x.slots.some(y => y.id !== s.id && k.includes(roleOf(y.name)!))));
       const at = d.slots.map(spare).lastIndexOf(true);
       if (at >= 0) days[i] = { ...d, slots: d.slots.map((s, j) => (j === at ? replaced(s, 'choice', to, movement(to)!.range) : s)) };
@@ -76,13 +91,33 @@ function compose(a: StarterAnswers, base: PlanTemplate, focus: Focus[]): { work:
   const eased = comfortWork(toWork(base), level);
   const own = a.assistedPullUps ? assistPullUps(eased.work) : eased.work;
   const tailored = tailorWork(own, a.goal, a.minutes, { newer, fill: a.fill });
-  const room = a.trade?.length ? tradeSlots(tailored, a.trade, a.minutes, level === 1) : tailored;
+  // Which slots hold the priority lift is read from the same plan without the trade: an area to go easy on can put it there later.
+  const safe = new Set(a.trade?.length && a.priority ? compose({ ...a, trade: [] }, base, focus).work.days.flatMap(d => d.slots.filter(s => s.name === a.priority).map(s => s.id)) : []);
+  const room = a.trade?.length ? tradeSlots(tailored, a.trade, a.minutes, level === 1, safe) : tailored;
   const gentle = areaWork(room, a.areas, level, (n, r) => goalRange(n, r, a.goal));
   const heavy = a.areas.length || a.priority ? { ...gentle, days: assignHeavy(gentle.days, a.goal, a.priority) } : gentle;
   return { work: fitWork(focusWork(heavy, focus), a.minutes, n => inFocus(n, focus), { newer, fill: a.fill }), kept: eased.kept };
 }
 
-export function buildStarterPlan(a: StarterAnswers): StarterPlan {
+const heavyOptions = (days: SlotDay[]) => {
+  const slots = days.flatMap(d => d.slots), names = [...new Set(slots.filter(s => movement(s.name)?.heavy && !s.flagged).map(s => s.name))];
+  const ok = (n: string) => slots.every(s => s.name !== n || canGoHeavy(s));
+  return { can: names.filter(ok), held: names.filter(n => !ok(n)) };
+};
+
+export function buildStarterPlan(input: StarterAnswers): StarterPlan {
+  const wanted = input.goal === 'strength' && input.priority ? asPlanned(input.priority, input.assistedPullUps) : null;
+  const p = build({ ...input, priority: wanted });
+  if (!input.priority || input.goal !== 'strength') return p;
+  if (wanted && p.priorityOptions.includes(wanted)) {
+    return wanted === input.priority ? p : { ...p, priorityNote: `${wanted} takes over from ${input.priority} as your priority lift: first, and heavy, in every workout that has it.` };
+  }
+  // Asked for a lift this plan can't put first and heavy: build it without one and say so, never half-keep the promise.
+  const plain = build({ ...input, priority: null }), there = plain.days.some(d => d.slots.some(s => s.name === wanted));
+  return { ...plain, priorityNote: `${wanted} can't be your priority lift here: ${there ? 'it stays at moderate reps in this plan' : "it isn't in this plan"}. No lift has priority now. You can pick another.` };
+}
+
+function build(a: StarterAnswers): StarterPlan {
   const rec = recommendPlan(a.days, a.experience);
   const found = TEMPLATES.find(t => t.id === (a.templateId || rec.primary)) ?? TEMPLATES.find(t => t.id === rec.primary)!;
   const base = forExperience(found, a.experience), newer = isNewer(a.experience), focus = a.focus.slice(0, 2);
@@ -95,13 +130,16 @@ export function buildStarterPlan(a: StarterAnswers): StarterPlan {
     return { focus: f, sets, balanced, gain, why: gain > 0 ? 'added' : balanced === 0 ? 'none' : capped ? 'cap' : 'time' };
   });
   const visits = a.visits ?? visitsFor(rec, a.days, found.id), tpl = toTemplate(base, work);
+  const options = a.goal === 'strength' ? heavyOptions(work.days) : { can: [], held: [] };
   return {
     rec, tpl, days: work.days, removed: work.removed, visits,
     setsPerWeek: v => Math.round(setsIn(work.days) / work.days.length * v),
     labels: work.days.map(d => d.slots.map(slotLabel)),
     comfortNotes: comfortNotes(a.comfort, kept), areaNotes: areaNotes(work, a.areas),
     focus: results, focusNotes: focusNotes(results, work.days.length, a.minutes), rotationNote: rotationNote(work.days, visits), timeNote: timeNote(tpl, a.minutes),
-    priorityOptions: a.goal === 'strength' ? [...new Set(work.days.flatMap(d => d.slots.filter(s => !s.flagged && movement(s.name)?.heavy).map(s => s.name)))] : [],
+    priorityOptions: options.can, priority: a.priority ?? null, priorityNote: null,
+    priorityHeld: options.held.length ? `${options.held.join(' and ')} ${options.held.length === 1 ? "isn't" : "aren't"} listed: ${options.held.length === 1 ? "it's" : "they're"} in this short plan so your hamstrings get trained, and ${options.held.length === 1 ? 'stays' : 'stay'} at moderate reps.` : null,
+    trades: activeTrades(a, base, focus, work),
     hasPullUps: base.days.some(d => d.exercises.some(e => e[0] === 'Pull Up')) && comfortLevel(a.comfort) === 3 && work.days.some(d => d.slots.some(s => s.name === 'Pull Up' || s.name === 'Assisted Pull-Up')),
   };
 }
@@ -135,11 +173,30 @@ export function rotationNote(days: SlotDay[], visits: number): string | null {
     + (names.length ? `Hamstring work (${names.join(', ')}) is in ${back.length} of the ${n}, ${often(back.length)}.` : '');
 }
 
-/** What trading a slot for this focus would change, in words, checked by building that plan. Null if it can't help. */
-export function tradeForFocus(a: StarterAnswers, f: Focus): { swaps: string[]; gain: number } | null {
-  const p = buildStarterPlan({ ...a, trade: [...(a.trade ?? []), f] }), r = p.focus.find(x => x.focus === f);
-  const swaps = p.days.flatMap(d => d.slots.filter(s => s.steps.some(x => x.stage === 'choice' && inFocus(x.to, [f]))).map(s => { const x = s.steps.find(y => y.stage === 'choice')!; return `${x.from} for ${s.name} in ${d.name}`; }));
-  return r && r.gain > 0 && swaps.length ? { swaps, gain: r.gain } : null;
+/** Only what `tradeSlots` did: assisted pull-ups are the person's choice too, and are back work, but not a trade. */
+const tradesIn = (days: SlotDay[], f: Focus) => days.flatMap(d => d.slots.flatMap(s => { const x = s.steps.find(y => y.stage === 'choice' && EXTRA[f].some(e => e.includes(y.to))); return x ? [{ id: s.id, from: x.from, text: `${x.from} for ${s.name} in ${d.name}` }] : []; }));
+
+/** The trades made, and whether the priority lift changed one: compared with the same trade when no lift has priority. */
+function activeTrades(a: StarterAnswers, base: PlanTemplate, focus: Focus[], work: Work): ActiveTrade[] {
+  if (!a.trade?.length) return [];
+  const free = a.priority ? compose({ ...a, priority: null }, base, focus).work.days : work.days;
+  return a.trade.map(f => {
+    const now = tradesIn(work.days, f), ids = new Set(now.map(x => x.id));
+    return { focus: f, swaps: now.map(x => x.text), kept: a.priority && tradesIn(free, f).some(x => !ids.has(x.id)) ? a.priority : null };
+  });
+}
+
+export type TradeOffer = {
+  swaps: string[]; gain: number;
+  /** The priority lift this trade leaves alone, when it would otherwise have been traded, and the trade that would replace it. */
+  conflict: { priority: string; instead: string[] } | null;
+};
+/** What trading a slot for this focus would change, in words, checked by building that plan. Never the priority lift. Null if it can't help. */
+export function tradeForFocus(a: StarterAnswers, f: Focus): TradeOffer | null {
+  const trade = [...new Set([...(a.trade ?? []), f])], made = (x: StarterAnswers) => { const p = buildStarterPlan({ ...x, trade }); return { gain: p.focus.find(y => y.focus === f)?.gain ?? 0, t: p.trades.find(y => y.focus === f)! }; };
+  const { gain, t } = made(a);
+  if (gain <= 0 || !t.swaps.length) return null;
+  return { swaps: t.swaps, gain, conflict: t.kept ? { priority: t.kept, instead: made({ ...a, priority: null }).t.swaps } : null };
 }
 
 /** The shortest session length that would give this focus extra sets, checked by building that plan. Null if none does. */

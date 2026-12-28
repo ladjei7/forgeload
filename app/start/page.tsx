@@ -310,11 +310,21 @@ function StartFlow({ change }: { change: boolean }) {
             <p><span className="font-semibold text-fl-tx">Your time. </span>{newer && mins === 75 ? 'Every exercise, about an hour with warm-up. While you\'re new we cap it at about 20 sets a workout: recovery matters more than extra sets, so use the spare time for longer rests.' : TIME_NOTE[mins as Minutes]}{built?.timeNote ? ` ${built.timeNote}` : ''}</p>
             {built && built.comfortNotes.length > 0 && <p><span className="font-semibold text-fl-tx">Your comfort. </span>{built.comfortNotes.join(' ')}</p>}
             {built && built.focusNotes.length > 0 && <div><p className="font-semibold text-fl-tx">Your focus</p>
-              {built.focusNotes.map((t, i) => { const f = built.focus[i].focus, none = !!asked && built.focus[i].gain <= 0;
-                const swap = none && built.focus[i].why === 'none' ? tradeForFocus(asked, f) : null, more = none && !swap ? timeForFocus(asked, f) : null; const long = TIMES.find(x => x.id === more?.minutes)?.title.toLowerCase(); return (
+              {built.focusNotes.map((t, i) => { const f = built.focus[i].focus, made = built.trades.find(x => x.focus === f), none = !!asked && built.focus[i].gain <= 0;
+                const swap = none && !made && built.focus[i].why === 'none' ? tradeForFocus(asked, f) : null, more = none && !swap ? timeForFocus(asked, f) : null; const long = TIMES.find(x => x.id === more?.minutes)?.title.toLowerCase(); return (
                 <div key={i}><p>{t}</p>
                   {more && more.gain > 0 && long && <button onClick={() => setMins(more.minutes)} className="min-h-11 text-left font-semibold text-fl-acc underline underline-offset-2">Use {long} instead: {more.gain} more {focusName(f)} sets</button>}
-                  {swap && <button onClick={() => setTrade(x => [...x, f])} className="min-h-11 text-left font-semibold text-fl-acc underline underline-offset-2">Make room: trade {swap.swaps.join(', and ')}</button>}
+                  {swap && !swap.conflict && <button onClick={() => setTrade(x => [...x, f])} className="min-h-11 text-left font-semibold text-fl-acc underline underline-offset-2">Make room: trade {swap.swaps.join(', and ')}</button>}
+                  {swap?.conflict && <div role="group" aria-label={`Make room for ${focusName(f)}`} className="mt-2 space-y-2">
+                    <p>We can make room, but the usual trade would replace {swap.conflict.priority}, your priority lift. You choose:</p>
+                    {[{ title: `Keep ${swap.conflict.priority} as my priority`, swaps: swap.swaps, go: () => setTrade(x => [...x, f]) },
+                      { title: `Trade ${swap.conflict.priority} and drop the priority`, swaps: swap.conflict.instead, go: () => { setPriority(''); setTrade(x => [...x, f]); } }].map(o => (
+                      <button key={o.title} onClick={o.go} className="block min-h-11 w-full rounded-xl border border-fl-field bg-fl-s2 px-3 py-2 text-left">
+                        <span className="block font-semibold text-fl-tx">{o.title}</span>
+                        {o.swaps.map(x => <span key={x} className="block">Trade {x}</span>)}
+                      </button>))}
+                  </div>}
+                  {made && made.swaps.length > 0 && <p>Traded {made.swaps.join(', and ')}.{made.kept ? ` ${made.kept} stays where it is: it's your priority lift.` : ''}</p>}
                   {trade.includes(f) && <button onClick={() => setTrade(x => x.filter(y => y !== f))} className="min-h-11 text-left font-semibold text-fl-acc underline underline-offset-2">Undo the {focusName(f)} trade</button>}
                 </div>); })}</div>}
             {built && built.areaNotes.length > 0 && <div><p className="font-semibold text-fl-tx">Going easy</p>
@@ -336,14 +346,18 @@ function StartFlow({ change }: { change: boolean }) {
             </fieldset>
           )}
           {built && built.priorityOptions.length > 0 && (
-            <label className="mb-4 block rounded-2xl border border-fl-line bg-fl-s1 p-4">
-              <span className="font-semibold">Is there one lift you care about most?</span>
-              <span className="mb-2 block text-sm text-fl-tx2">Optional. It goes first and heavy in every workout that has it.</span>
-              <select value={priority} onChange={e => setPriority(e.target.value)} className="h-12 w-full rounded-xl border border-fl-field bg-fl-s1 px-3 text-base">
-                <option value="">No priority lift</option>
-                {built.priorityOptions.map(n => <option key={n} value={n}>{n}</option>)}
-              </select>
-            </label>
+            <div className="mb-4 rounded-2xl border border-fl-line bg-fl-s1 p-4">
+              <label className="block">
+                <span className="font-semibold">Is there one lift you care about most?</span>
+                <span className="mb-2 block text-sm text-fl-tx2">Optional. It goes first and heavy in every workout that has it.</span>
+                <select value={built.priority ?? ''} onChange={e => setPriority(e.target.value)} className="h-12 w-full rounded-xl border border-fl-field bg-fl-s1 px-3 text-base">
+                  <option value="">No priority lift</option>
+                  {built.priorityOptions.map(n => <option key={n} value={n}>{n}</option>)}
+                </select>
+              </label>
+              <div role="status" className="text-sm">{built.priorityNote && <p className="mt-2">{built.priorityNote}</p>}</div>
+              {built.priorityHeld && <p className="mt-2 text-sm text-fl-tx2">{built.priorityHeld}</p>}
+            </div>
           )}
           {built?.hasPullUps && (
             <label className="mb-4 flex items-start gap-3 rounded-2xl border border-fl-line bg-fl-s1 p-4">
